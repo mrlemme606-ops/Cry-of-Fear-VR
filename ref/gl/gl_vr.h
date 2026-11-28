@@ -196,6 +196,8 @@ qboolean VR_WeaponBasis( int hand, vec3_t grip, vec3_t f, vec3_t l, vec3_t u );
 float VR_WorldScale( void );
 qboolean VR_IsMeleeModel( const char *base );
 qboolean VR_LeftFistWanted( void );
+qboolean VR_LeftHandShown( void );
+void VR_NoteLeftDraw( int kind );
 qboolean VR_DualCutFollowWanted( void );
 qboolean VR_ReloadLeftBusy( void );
 qboolean VR_GetLeftFistPose( vec3_t origin, vec3_t f, vec3_t l, vec3_t u, float *scale );

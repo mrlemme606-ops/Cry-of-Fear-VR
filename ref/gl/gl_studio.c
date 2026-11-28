@@ -4208,6 +4208,7 @@ static void R_VRDrawLeftHand( void )
 	RI.currentmodel = mod;
 	tr.blend = 1.0f;
 
+	VR_NoteLeftDraw( lfist ? 1 : ( from_weapon ? 2 : 0 ));
 	tr.fFlipViewModel = lfist;	// a mirrored weapon (the flare) must not mirror the left hand too. The fist is mirrored on purpose
 	r_vr_lfist = lfist;
 	VR_SetHandPass( true );

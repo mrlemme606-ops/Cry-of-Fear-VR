@@ -482,9 +482,8 @@ static qboolean HB_BuildBox( int hand, hb_box_t *box )
 		else
 		{
 			// the universal left hand at rest: it blocks and collides with what is held, and never hurts
-			vec3_t o, a;
-
-			if( !VR_GetLeftHandPose( o, a ) || !VR_GetHandBasis( 0, grip, f, l, u ))
+			// (VR_GetLeftHandPose answers only while an eye is drawn, and this runs before that)
+			if( !VR_LeftHandShown( ) || !VR_GetHandBasis( 0, grip, f, l, u ))
 				return false;
 
 			Q_strncpy( base, "left_hand", sizeof( base ));
@@ -1183,7 +1182,10 @@ void VR_MeleeFrame( void )
 
 	if( !vr_hb_enable.value || HB_Cvar( "vr_in_menu" ) > 0.5f )
 	{
-		hb[0].cur.valid = hb[1].cur.valid = false;
+		// (the boxes stay as they were, so vr_hb_info and the debug view still show them with the console open)
+		if( !vr_hb_enable.value )
+			hb[0].cur.valid = hb[1].cur.valid = false;
+
 		hb[0].prev_ok = hb[1].prev_ok = false;
 		VectorClear( hb[0].push ); VectorClear( hb[1].push );
 		VectorClear( hb[0].push_vis ); VectorClear( hb[1].push_vis );

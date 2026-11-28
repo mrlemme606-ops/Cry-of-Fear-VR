@@ -155,7 +155,7 @@ static CVAR_DEFINE_AUTO( vr_flip_vfov, "1", FCVAR_ARCHIVE, "diagnostic for vr_sy
 static CVAR_DEFINE_AUTO( vr_fov_scale, "1.0", 0, "diagnostic: scale the rendered field of view tangents (1.0 = exact)" );
 static CVAR_DEFINE_AUTO( vr_crouch_height, "0.30", FCVAR_ARCHIVE, "meters below your recentered height that count as physically crouching (you stand up again at 60% of this)" );
 static CVAR_DEFINE_AUTO( vr_ceiling, "1", FCVAR_ARCHIVE, "1 = your head cannot go above a ceiling (a low vent you crouched into): the view is pushed down" );
-static CVAR_DEFINE_AUTO( vr_ceiling_margin, "3", FCVAR_ARCHIVE, "units kept between your head and the ceiling" );
+static CVAR_DEFINE_AUTO( vr_ceiling_gap, "9", FCVAR_ARCHIVE, "units kept between your head and the ceiling (the view is pushed down this much further, so nothing of the outside shows through the roof)" );
 static CVAR_DEFINE_AUTO( vr_light_clip, "1", FCVAR_ARCHIVE, "1 = the phone light does not go behind a wall when your hand is inside it" );
 static CVAR_DEFINE_AUTO( vr_grip_cut, "0", FCVAR_ARCHIVE, "the weapon's own left arm, shown while your left hand grips the weapon: units behind your left controller where it is cut off (0 = not cut). Saved per weapon with vr_weapon_save" );
 static CVAR_DEFINE_AUTO( vr_grip_cut_pitch, "0", FCVAR_ARCHIVE, "tilt of the grip cut, up/down (degrees)" );
@@ -201,8 +201,8 @@ static CVAR_DEFINE_AUTO( vr_sky_dome, "0", 0, "1 = draw the sky models (sky_sphe
 static CVAR_DEFINE_AUTO( vr_hide_crosshair, "1", FCVAR_ARCHIVE, "1 = switch the game's crosshair off (the laser and red cross are your aim)" );
 static CVAR_DEFINE_AUTO( vr_physical_crouch, "1", FCVAR_ARCHIVE, "1 = crouching in real life also crouches the character, so you can get through low gaps" );
 static CVAR_DEFINE_AUTO( vr_use_fbo, "0", 0, "1 = render each eye into its own buffer at SteamVR's recommended size (experimental). 0 = render in the window and copy" );
-static CVAR_DEFINE_AUTO( vr_res_auto, "1", FCVAR_ARCHIVE, "1 = the 3D picture is drawn at the resolution the headset asks for (SteamVR / Virtual Desktop), not at the size of the 1440 window: the window and the menus stay as they are. 0 = the picture is as sharp as the window (r_scene_scale as you set it)" );
-static CVAR_DEFINE_AUTO( vr_res_scale, "1.0", FCVAR_ARCHIVE, "with vr_res_auto: how sharp, as a multiple of what the headset asks for (0.8 = lighter on the graphics card, 1.2 = sharper)" );
+static CVAR_DEFINE_AUTO( vr_res_boost, "0", 0, "EXPERIMENTAL, set it in your launch options before the game starts (+set vr_res_boost 1): draw the 3D picture at the resolution the headset asks for instead of the size of the 1440 window. It can warp the picture and freeze the eyes on some set-ups; changing it while the game runs is not safe" );
+static CVAR_DEFINE_AUTO( vr_res_scale, "1.0", 0, "with vr_res_boost: how sharp, as a multiple of what the headset asks for (0.8 = lighter on the graphics card, 1.2 = sharper)" );
 static CVAR_DEFINE_AUTO( vr_render_scale, "1.0", 0, "eye image size relative to what SteamVR recommends (needs a new map load or vid_restart to change)" );
 static CVAR_DEFINE_AUTO( vr_finish, "1", 0, "wait for the GPU after submitting the eye images (matches Valve's sample)" );
 static CVAR_DEFINE_AUTO( vr_ipd_scale, "1.0", 0, "diagnostic: scale the distance between the eyes (0 = mono, 1 = real)" );
@@ -229,6 +229,7 @@ static CVAR_DEFINE_AUTO( vr_static_models, "mobile+flashlight+flare+lantern+syri
 static CVAR_DEFINE_AUTO( vr_melee_models, "fist+actions+axe+branch+nightstick+sledge+pickaxe+shovel+switchblade", 0, "weapon model names (part of the file name) that are swung by hand. Separate with +" );
 static CVAR_DEFINE_AUTO( vr_omni_models, "flare+lantern", 0, "weapon model names that light up everything around your hand (flare, lantern). Separate with +" );
 static CVAR_DEFINE_AUTO( vr_lhand, "1", FCVAR_ARCHIVE, "1 = a left hand is drawn at your left controller" );
+static void VR_HandDebug_f( void );
 static CVAR_DEFINE_AUTO( vr_lfist, "1", FCVAR_ARCHIVE, "1 = a free left hand that can throw a punch (the right hand holds nothing, a phone, a flare, a lantern) is the mirrored fist model. 0 = always the universal left hand" );
 static CVAR_DEFINE_AUTO( vr_lfist_x, "0", FCVAR_ARCHIVE, "left fist: move it forward (units), on top of the mirrored hold of the right fist" );
 static CVAR_DEFINE_AUTO( vr_lfist_y, "0", FCVAR_ARCHIVE, "left fist: move it to the left (units)" );
@@ -527,6 +528,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_omni_models );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lhand );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist );
+	gEngfuncs.Cmd_AddCommand( "vr_hand_debug", VR_HandDebug_f, "count for 2 seconds what is drawn at the left hand (send me the line while the extra hand is there)" );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist_x );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist_y );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist_z );
@@ -567,7 +569,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_grip_cut_yaw );
 	gEngfuncs.Cvar_RegisterVariable( &vr_light_clip );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ceiling );
-	gEngfuncs.Cvar_RegisterVariable( &vr_ceiling_margin );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ceiling_gap );
 	gEngfuncs.Cvar_RegisterVariable( &vr_crouch_full );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hide_crosshair );
 	gEngfuncs.Cvar_RegisterVariable( &vr_sky_dome );
@@ -607,7 +609,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_nofreeze_models );
 	gEngfuncs.Cvar_RegisterVariable( &vr_physical_crouch );
 	gEngfuncs.Cvar_RegisterVariable( &vr_finish );
-	gEngfuncs.Cvar_RegisterVariable( &vr_res_auto );
+	gEngfuncs.Cvar_RegisterVariable( &vr_res_boost );
 	gEngfuncs.Cvar_RegisterVariable( &vr_res_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_render_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_use_fbo );
@@ -838,7 +840,7 @@ static void VR_CeilingPush( const ref_viewpass_t *game )
 			return;
 	}
 
-	cap = tr.endpos[2] - vr_ceiling_margin.value;
+	cap = tr.endpos[2] - vr_ceiling_gap.value;
 	headz = game->vieworigin[2] + hp[2];
 
 	if( headz > cap )
@@ -1688,12 +1690,57 @@ int VR_ViewModelMeshMode( int mesh, const char *texname )
 
 // everything in front of a plane just behind the hand is drawn, the arm behind it is cut off
 // where the wrist of the weapon model is this frame, and which way the arm runs (from the elbow to the wrist)
+static double vr_follow_time[3];	// when the follow point of each was last made
+static vec3_t vr_dual_draw_origin;	// the left weapon is drawn scaled around this point, by this much (VR_DrawDualWeapon)
+static float vr_dual_draw_scale = 1.0f;
 static qboolean vr_follow_valid[3];	// 0 = the right hand's weapon, 1 = the universal left hand, 2 = the left weapon of a dual wield
 static vec3_t vr_follow_pt[3], vr_follow_dir[3];
 
 qboolean VR_CutFollowWanted( void )
 {
 	return vr_cut_follow.value != 0.0f;
+}
+
+// the universal left hand is the one shown (it is only drawn in an eye pass, but this can be asked at any time)
+// ---- vr_hand_debug: which things were drawn at the left hand (finds the extra hand) ----
+static double vr_hand_dbg_until, vr_hand_dbg_start;
+static int vr_hand_dbg_count[4];
+
+static void VR_HandDebug_f( void )
+{
+	memset( vr_hand_dbg_count, 0, sizeof( vr_hand_dbg_count ));
+	vr_hand_dbg_start = gp_host ? gp_host->realtime : 0.0;
+	vr_hand_dbg_until = vr_hand_dbg_start + 2.0;
+	gEngfuncs.Con_Printf( "VR hand debug: counting for 2 seconds, keep the dual wield in your hands...\n" );
+}
+
+// kind: 0 = the universal left hand, 1 = the mirrored fist, 2 = the left hand from the weapon (manual reload), 3 = the left weapon of a dual wield
+void VR_NoteLeftDraw( int kind )
+{
+	double now = gp_host ? gp_host->realtime : 0.0;
+
+	if( vr_hand_dbg_until <= 0.0 )
+		return;
+
+	if( now >= vr_hand_dbg_until )
+	{
+		char model[64] = "";
+
+		VR_CofDualModel( model, sizeof( model ));
+		gEngfuncs.Con_Printf( "VR hand debug (2 s): universal left hand %d, mirrored fist %d, left hand from the weapon %d, left weapon of the dual wield %d | dual wield counted: %s, vr_in_dual %g, vr_lhand %g, vr_lfist %g\n",
+			vr_hand_dbg_count[0], vr_hand_dbg_count[1], vr_hand_dbg_count[2], vr_hand_dbg_count[3], model[0] ? model : "no",
+			gEngfuncs.pfnGetCvarFloat( "vr_in_dual" ), vr_lhand.value, vr_lfist.value );
+		vr_hand_dbg_until = 0.0;
+		return;
+	}
+
+	if( kind >= 0 && kind < 4 )
+		vr_hand_dbg_count[kind]++;
+}
+
+qboolean VR_LeftHandShown( void )
+{
+	return vr_lhand.value != 0.0f && vr.hand[0].valid;
 }
 
 qboolean VR_DualCutFollowWanted( void )
@@ -1710,6 +1757,7 @@ void VR_ViewModelCutFollow( int side, qboolean valid, const vec3_t wrist, const 
 {
 	side = bound( 0, side, 2 );
 	vr_follow_valid[side] = valid;
+	vr_follow_time[side] = gp_host ? gp_host->realtime : 0.0;
 
 	if( valid )
 	{
@@ -1798,9 +1846,26 @@ void VR_ViewModelClip( qboolean on )
 	if( !vr_lfist_pass && vr_follow_valid[vr_dual_pass ? 2 : ( vr_left_pass ? 1 : 0 )] && ( vr_dual_pass ? vr_dual_follow.value : vr_cut_follow.value ) != 0.0f )
 	{
 		int sd = vr_dual_pass ? 2 : ( vr_left_pass ? 1 : 0 );
+		vec3_t wrist;
 
-		VectorCopy( vr_follow_dir[sd], n );
-		VectorMA( vr_follow_pt[sd], -cut, n, c );
+		VectorCopy( vr_follow_pt[sd], wrist );
+
+		// the left weapon is scaled by the GL matrix around its origin, after its bones were made: so is the wrist
+		if( vr_dual_pass )
+		{
+			vec3_t rel;
+
+			VectorSubtract( wrist, vr_dual_draw_origin, rel );
+			VectorMA( vr_dual_draw_origin, vr_dual_draw_scale, rel, wrist );
+		}
+
+		// A wrist that is old, or far from the hand, is not to be trusted: the cut then stays on the controller. It can never be
+		// left behind somewhere in the world
+		if(( gp_host ? gp_host->realtime : 0.0 ) - vr_follow_time[sd] < 0.25 && VectorDistance( wrist, vr.hand[hnd].pos ) < 40.0f )
+		{
+			VectorCopy( vr_follow_dir[sd], n );
+			VectorMA( wrist, -cut, n, c );
+		}
 	}
 
 	eq[0] = n[0];
@@ -3024,12 +3089,15 @@ void VR_DrawDualWeapon( void )
 	// followed the arm but did not turn with the hand
 	// the game draws this weapon with its own programs and states; nothing of that may reach the screens drawn later
 	pglPushAttrib( GL_ALL_ATTRIB_BITS );
+	VectorCopy( origin, vr_dual_draw_origin );
+	vr_dual_draw_scale = scale;
 	R_StudioForceBuiltin( vr_dual_builtin.value != 0.0f );
 	R_StudioSetDualPose( true, model, origin, vang );
 
 	// the arm and sleeve behind the wrist are cut off with a clip plane around the whole weapon (the game draws this weapon
 	// itself, so the mesh by mesh cut of the right hand cannot be used). vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw
 	VR_ViewModelClip( vr_dual_clip_all.value != 0.0f );
+	VR_NoteLeftDraw( 3 );
 	wrote = VR_CofDrawDual( origin, vang );
 	VR_ViewModelClip( false );
 
@@ -4071,8 +4139,7 @@ r_scene_scale so that the part of the picture the headset really shows has the r
 */
 static void VR_AutoResolution( int eye )
 {
-	static double next_check;
-	static qboolean applied;
+	static qboolean done, started;
 	cvar_t *scene = gEngfuncs.pfnGetCvarPointer( "r_scene_scale" );
 	uint32_t rw = 0, rh = 0;
 	float fx, fy, need;
@@ -4080,27 +4147,29 @@ static void VR_AutoResolution( int eye )
 	if( eye != 0 || !scene || !vr.system || vr.use_fbo )
 		return;
 
-	if( gp_host && gp_host->realtime < next_check )
-		return;
-
-	next_check = ( gp_host ? gp_host->realtime : 0.0 ) + 1.0;
-
-	if( !vr_res_auto.value )
+	// This is only ever done once, at the start. Changing the size of the scene buffer while the game runs freezes the eyes
+	// on some set-ups, so it is never done again (and by default not at all)
+	if( !started )
 	{
-		// it was set here before: give the window's own sharpness back
-		if( applied )
-		{
-			gEngfuncs.Cvar_SetValue( "r_scene_scale", 1.0f );
-			applied = false;
-		}
+		started = true;
 
-		return;
+		// a size left over from an earlier version of this mod, which set it by itself and saved it
+		if( !vr_res_boost.value && scene->value > 1.01f )
+		{
+			gEngfuncs.Con_Printf( "VR: r_scene_scale was %.2f (saved by an earlier version), it is back at 1\n", scene->value );
+			gEngfuncs.Cvar_SetValue( "r_scene_scale", 1.0f );
+		}
 	}
+
+	if( done || !vr_res_boost.value )
+		return;
 
 	vr.system->GetRecommendedRenderTargetSize( &rw, &rh );
 
 	if( !rw || !rh || gpGlobals->width <= 0 || gpGlobals->height <= 0 )
 		return;
+
+	done = true;
 
 	// how much of the window's picture the headset really shows
 	fx = bound( 0.25f, vr.eye_bounds[0][1] - vr.eye_bounds[0][0], 1.2f );
@@ -4108,17 +4177,12 @@ static void VR_AutoResolution( int eye )
 
 	need = Q_max(( rw * vr_res_scale.value ) / ( fx * gpGlobals->width ), ( rh * vr_res_scale.value ) / ( fy * gpGlobals->height ));
 	need = bound( 1.0f, need, 4.0f );
-
-	if( need < 1.05f )
-		need = 1.0f;
-
 	need = floor( need * 20.0f + 0.5f ) / 20.0f;
 
-	if( fabs( scene->value - need ) > 0.02f )
+	if( need > 1.04f )
 	{
 		gEngfuncs.Con_Printf( "VR: the 3D picture is drawn at %.2fx the window (headset asks for %ux%u): r_scene_scale %.2f\n", need, rw, rh, need );
 		gEngfuncs.Cvar_SetValue( "r_scene_scale", need );
-		applied = true;
 	}
 }
 
