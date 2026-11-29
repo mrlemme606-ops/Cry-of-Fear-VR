@@ -155,7 +155,7 @@ static CVAR_DEFINE_AUTO( vr_flip_vfov, "1", FCVAR_ARCHIVE, "diagnostic for vr_sy
 static CVAR_DEFINE_AUTO( vr_fov_scale, "1.0", 0, "diagnostic: scale the rendered field of view tangents (1.0 = exact)" );
 static CVAR_DEFINE_AUTO( vr_crouch_height, "0.30", FCVAR_ARCHIVE, "meters below your recentered height that count as physically crouching (you stand up again at 60% of this)" );
 static CVAR_DEFINE_AUTO( vr_ceiling, "1", FCVAR_ARCHIVE, "1 = your head cannot go above a ceiling (a low vent you crouched into): the view is pushed down" );
-static CVAR_DEFINE_AUTO( vr_ceiling_gap, "9", FCVAR_ARCHIVE, "units kept between your head and the ceiling (the view is pushed down this much further, so nothing of the outside shows through the roof)" );
+static CVAR_DEFINE_AUTO( vr_ceiling_gap, "6", FCVAR_ARCHIVE, "units kept between your head and the ceiling (the view is pushed down this much further, so nothing of the outside shows through the roof)" );
 static CVAR_DEFINE_AUTO( vr_light_clip, "1", FCVAR_ARCHIVE, "1 = the phone light does not go behind a wall when your hand is inside it" );
 static CVAR_DEFINE_AUTO( vr_grip_cut, "0", FCVAR_ARCHIVE, "the weapon's own left arm, shown while your left hand grips the weapon: units behind your left controller where it is cut off (0 = not cut). Saved per weapon with vr_weapon_save" );
 static CVAR_DEFINE_AUTO( vr_grip_cut_pitch, "0", FCVAR_ARCHIVE, "tilt of the grip cut, up/down (degrees)" );
@@ -201,7 +201,7 @@ static CVAR_DEFINE_AUTO( vr_sky_dome, "0", 0, "1 = draw the sky models (sky_sphe
 static CVAR_DEFINE_AUTO( vr_hide_crosshair, "1", FCVAR_ARCHIVE, "1 = switch the game's crosshair off (the laser and red cross are your aim)" );
 static CVAR_DEFINE_AUTO( vr_physical_crouch, "1", FCVAR_ARCHIVE, "1 = crouching in real life also crouches the character, so you can get through low gaps" );
 static CVAR_DEFINE_AUTO( vr_use_fbo, "0", 0, "1 = render each eye into its own buffer at SteamVR's recommended size (experimental). 0 = render in the window and copy" );
-static CVAR_DEFINE_AUTO( vr_res_boost, "0", 0, "EXPERIMENTAL, set it in your launch options before the game starts (+set vr_res_boost 1): draw the 3D picture at the resolution the headset asks for instead of the size of the 1440 window. It can warp the picture and freeze the eyes on some set-ups; changing it while the game runs is not safe" );
+static CVAR_DEFINE_AUTO( vr_res_boost, "0", FCVAR_ARCHIVE, "EXPERIMENTAL, set it and restart the game (it is only read at the start): draw the 3D picture at the resolution the headset asks for instead of the size of the 1440 window. It can warp the picture and freeze the eyes on some set-ups; changing it while the game runs is not safe" );
 static CVAR_DEFINE_AUTO( vr_res_scale, "1.0", 0, "with vr_res_boost: how sharp, as a multiple of what the headset asks for (0.8 = lighter on the graphics card, 1.2 = sharper)" );
 static CVAR_DEFINE_AUTO( vr_render_scale, "1.0", 0, "eye image size relative to what SteamVR recommends (needs a new map load or vid_restart to change)" );
 static CVAR_DEFINE_AUTO( vr_finish, "1", 0, "wait for the GPU after submitting the eye images (matches Valve's sample)" );
@@ -222,6 +222,7 @@ static CVAR_DEFINE_AUTO( vr_vm_roll, "0", FCVAR_ARCHIVE, "extra rotation of the 
 static CVAR_DEFINE_AUTO( vr_aim_trace, "1", FCVAR_ARCHIVE, "1 = shots go to the exact point your hand ray hits, 0 = fixed distance (vr_aim_converge)" );
 static CVAR_DEFINE_AUTO( vr_aim_converge, "96", 0, "only used when vr_aim_trace is 0: distance in units where the game's aim meets your hand's pointing direction" );
 static CVAR_DEFINE_AUTO( vr_aim_debug, "0", 0, "print what the aim trace is doing about once a second" );
+static CVAR_DEFINE_AUTO( vr_dual_hide_bones, "^r_", FCVAR_ARCHIVE, "parts of the left weapon of a dual wield attached to bones whose name starts with (^) or contains one of these are not drawn: its right arm, so the left arm is the one that holds it. Separate with +. vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_vm_hide_bones, "^l_", FCVAR_ARCHIVE, "parts of the weapon model attached to bones whose name starts with (^) or contains one of these are not drawn (the left arm). Separate with +. vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_vm_cap_radius, "0", FCVAR_ARCHIVE, "size of the disc that closes the cut-off arm at the wrist (0 = none)" );
 static CVAR_DEFINE_AUTO( vr_vm_cap_gray, "0.1", FCVAR_ARCHIVE, "brightness of that disc, 0 = black, 1 = white" );
@@ -478,6 +479,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_vm_flip_roll );
 	gEngfuncs.Cvar_RegisterVariable( &vr_aim_converge );
 	gEngfuncs.Cvar_RegisterVariable( &vr_aim_debug );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_hide_bones );
 	gEngfuncs.Cvar_RegisterVariable( &vr_vm_hide_bones );
 	gEngfuncs.Cvar_RegisterVariable( &vr_vm_cap_radius );
 	gEngfuncs.Cvar_RegisterVariable( &vr_vm_cap_gray );
@@ -1900,13 +1902,13 @@ void VR_SetHandPass( qboolean left )
 
 qboolean VR_ViewModelBoneHidden( const char *bonename )
 {
-	// the weapon of the left hand in a dual wield: the same parts are hidden as on the right hand (the other arm, the sleeve)
+	// the weapon of the left hand in a dual wield: its right arm is hidden, the left arm holds it
 	if( vr_dual_pass )
 	{
 		if( !Q_stricmp( bonename, "lolshel" ))
 			return true;
 
-		return VR_ListMatches( vr_vm_hide_bones.string, bonename, false );
+		return VR_ListMatches( vr_dual_hide_bones.string, bonename, false );
 	}
 
 	// the mirrored fist: the same parts are hidden as on the right fist (its other arm)
@@ -1989,6 +1991,15 @@ qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 	angles[PITCH] = -( pitch + vr_lh_pitch.value + o[3] );
 	angles[YAW] = yaw + vr_lh_yaw.value + o[4];
 	angles[ROLL] = roll + vr_lh_roll.value + o[5];
+
+	// the hand is stopped by walls and pushed by the other hand (gl_vr_melee.c)
+	{
+		vec3_t pb;
+
+		VR_MeleePushback( 0, pb );
+		VectorAdd( origin, pb, origin );
+	}
+
 	return true;
 }
 
@@ -2343,29 +2354,20 @@ static void VR_DualFileName( const char *model, char *out, size_t size )
 
 static void VR_DualLoadSettings( const char *model )
 {
-	char file[96], cmd[128];
+	char file[96], fbase[48];
 	int i;
 
 	Q_strncpy( vr_dual_model, model, sizeof( vr_dual_model ));
 
+	// (x y z pitch yaw roll scale cut ...) the arm cut starts at 6 behind the wrist for every weapon
 	for( i = 0; i < ARRAYSIZE( vr_dual_keys ); i++ )
-		gEngfuncs.Cvar_SetValue( vr_dual_keys[i], ( i == 6 ) ? 1.0f : ( i == 7 ? 1.5f : 0.0f ));
+		gEngfuncs.Cvar_SetValue( vr_dual_keys[i], ( i == 6 ) ? 1.0f : ( i == 7 ? 6.0f : 0.0f ));
 
 	VR_DualFileName( model, file, sizeof( file ));
+	VR_ModelBaseName( model, fbase, sizeof( fbase ));
 
 	if( gEngfuncs.fsapi->FileExists( file, false ))
-	{
-		char fbase[48];
-
 		VR_ApplyCfgFile( file );
-
-		// the arm cut of these two is set after the file, so it is the same for everyone
-		VR_ModelBaseName( model, fbase, sizeof( fbase ));
-
-		// (the arm cut sits on the wrist of the model now, so these start small. A saved cut is kept as it is)
-		if( !Q_stricmp( fbase, "v_branch" ) || !Q_stricmp( fbase, "v_switchblade" ))
-			gEngfuncs.Cvar_SetValue( "vr_dual_cut", 1.5f );
-	}
 	else
 	{
 		// the built-in left hand positions of the weapons that are held differently on the left (x y z pitch yaw roll scale)
@@ -2374,23 +2376,27 @@ static void VR_DualLoadSettings( const char *model )
 			{ "v_branch", { -2.0f, -2.0f, 3.0f, 30.0f, 0.0f, -50.0f, 1.0f } },
 			{ "v_switchblade", { -5.0f, -1.0f, 3.5f, 40.0f, -100.0f, -90.0f, 1.0f } },
 		};
-		char base[48];
-
-		VR_ModelBaseName( model, base, sizeof( base ));
 
 		for( i = 0; i < ARRAYSIZE( defaults ); i++ )
 		{
 			int k;
 
-			if( Q_stricmp( base, defaults[i].name ))
+			if( Q_stricmp( fbase, defaults[i].name ))
 				continue;
 
 			for( k = 0; k < 7; k++ )
 				gEngfuncs.Cvar_SetValue( vr_dual_keys[k], defaults[i].v[k] );
-
-			gEngfuncs.Cvar_SetValue( "vr_dual_cut", 1.5f );
 		}
 	}
+
+	// the arm cut of these is the same for everyone, whatever a file says
+	if( !Q_stricmp( fbase, "v_branch" ))
+	{
+		gEngfuncs.Cvar_SetValue( "vr_dual_cut", 3.5f );
+		gEngfuncs.Cvar_SetValue( "vr_dual_cut_pitch", -40.0f );
+	}
+	else if( !Q_stricmp( fbase, "v_switchblade" ) || !Q_stricmp( fbase, "v_nightstick" ))
+		gEngfuncs.Cvar_SetValue( "vr_dual_cut", 5.0f );
 }
 
 static void VR_WeaponSaveLeft_f( void )
@@ -5068,6 +5074,65 @@ static void VR_DrawQuickSlots( void )
 	GL_SelectTexture( saved_tmu );
 }
 
+/*
+=================
+VR_BlitSceneToEye
+
+Copies the finished 3D scene of an eye into the eye's texture, from the scene buffer of the engine (resolving the
+multisampled one first). Returns false when there is no such buffer (the window is drawn into: the plain copy is used).
+=================
+*/
+static GLuint vr_blit_fbo[2];
+
+static qboolean VR_BlitSceneToEye( int eye, int w, int h )
+{
+	const gl_rendertarget_t *scene = &tr.targets.scene;
+	GLenum status, err;
+	static int dbg_count;
+
+	eye &= 1;
+
+	if( !GL_RenderTargetsActive( ) || !scene->fbo || !GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+		return false;
+
+	// the multisampled buffer is resolved into the scene buffer first
+	if( tr.targets.msaa.fbo )
+	{
+		pglBindFramebuffer( GL_READ_FRAMEBUFFER, tr.targets.msaa.fbo );
+		pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, scene->fbo );
+		pglBlitFramebuffer( 0, 0, tr.targets.msaa.width, tr.targets.msaa.height, 0, 0, scene->width, scene->height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+	}
+
+	if( !vr_blit_fbo[eye] )
+		pglGenFramebuffers( 1, &vr_blit_fbo[eye] );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, vr_blit_fbo[eye] );
+	pglFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, vr.tex[eye], 0 );
+	status = pglCheckFramebufferStatus( GL_FRAMEBUFFER );
+
+	if( status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		if( vr_debug.value )
+			gEngfuncs.Con_Printf( "VR debug: eye texture buffer incomplete (0x%x), using the plain copy\n", status );
+
+		GL_BindSceneTarget();
+		return false;
+	}
+
+	pglBindFramebuffer( GL_READ_FRAMEBUFFER, scene->fbo );
+	pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, vr_blit_fbo[eye] );
+	pglBlitFramebuffer( 0, 0, scene->width, scene->height, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+	err = pglGetError();
+
+	if( vr_debug.value && ( err != GL_NO_ERROR || ( dbg_count++ % 240 ) == 0 ))
+		gEngfuncs.Con_Printf( "VR debug: eye %d scene buffer %dx%d (%dx multisampled) blitted into the eye texture %dx%d, GL error 0x%x\n",
+			eye, scene->width, scene->height, tr.targets.msaa.samples, w, h, err );
+
+	// leave the scene buffer bound like before
+	GL_BindSceneTarget();
+	return true;
+}
+
 void VR_EndEyePass( int eye )
 {
 	if( vr_eye_flush.value >= 2.0f ) pglFinish();
@@ -5088,10 +5153,19 @@ void VR_EndEyePass( int eye )
 	if( vr.use_fbo )
 		return;	// already rendered into the eye's own buffer
 
-	// the scene target (or the window) is still bound from R_SetupGL
 	GL_GetSceneTargetSize( &w, &h );
 	VR_EnsureTextures( w, h );
 
+	// The 3D scene is drawn in a buffer of its own when r_scene_scale is not 1 (a multisampled one with gl_msaa). A plain copy of
+	// "what is bound" cannot read a multisampled buffer, and it only reads the right thing if the right buffer is bound, so the
+	// finished scene is blitted into the eye's texture from the buffer itself
+	if( VR_BlitSceneToEye( eye, w, h ))
+	{
+		VR_ForgetTextureBinding();
+		return;
+	}
+
+	// the scene target (or the window) is still bound from R_SetupGL
 	pglBindTexture( GL_TEXTURE_2D, vr.tex[eye] );
 	pglCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h );
 	VR_ForgetTextureBinding();

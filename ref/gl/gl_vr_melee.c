@@ -70,12 +70,12 @@ static CVAR_DEFINE_AUTO( vr_hb_lf_yaw, "0", FCVAR_ARCHIVE, "left fist collider: 
 static CVAR_DEFINE_AUTO( vr_hb_lf_roll, "0", FCVAR_ARCHIVE, "left fist collider: extra roll degrees" );
 
 // the universal left hand at rest (nothing in it, and it cannot punch): it blocks, and the two hands and what they hold push each other
-static CVAR_DEFINE_AUTO( vr_hb_lh_x, "0", FCVAR_ARCHIVE, "left hand collider: moved forward from the box it starts with (units); once a size is set, the centre" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_x, "2", FCVAR_ARCHIVE, "left hand collider: centre, units forward of the hand" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_y, "0", FCVAR_ARCHIVE, "left hand collider: to the left" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_z, "0", FCVAR_ARCHIVE, "left hand collider: up" );
-static CVAR_DEFINE_AUTO( vr_hb_lh_sx, "0", FCVAR_ARCHIVE, "left hand collider: size along the hand (units). 0 = the default box (9 x 5 x 5)" );
-static CVAR_DEFINE_AUTO( vr_hb_lh_sy, "0", FCVAR_ARCHIVE, "left hand collider: size sideways" );
-static CVAR_DEFINE_AUTO( vr_hb_lh_sz, "0", FCVAR_ARCHIVE, "left hand collider: size up/down" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_sx, "9", FCVAR_ARCHIVE, "left hand collider: size along the hand (units)" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_sy, "5", FCVAR_ARCHIVE, "left hand collider: size sideways" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_sz, "5", FCVAR_ARCHIVE, "left hand collider: size up/down" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_pitch, "0", FCVAR_ARCHIVE, "left hand collider: pitch (degrees)" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_yaw, "0", FCVAR_ARCHIVE, "left hand collider: yaw (degrees)" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_roll, "0", FCVAR_ARCHIVE, "left hand collider: roll (degrees)" );
@@ -130,6 +130,7 @@ typedef struct
 	vec3_t		bounce, bounce_vel;
 	vec3_t		hpush;		// pushed by the other hand (smoothed)
 	vec3_t		free_grip;	// the last place the hand was not inside anything
+	vec3_t		base_c, base_s, base_r;	// the box it starts from (the right hand box of the same weapon, or a default)
 	qboolean	free_ok;
 	double		flash_until;
 	double		block_until;
@@ -523,6 +524,10 @@ static qboolean HB_BuildBox( int hand, hb_box_t *box )
 		HB_DefaultBox( cls, hand == 0, bc, bs );
 		VectorClear( br );
 	}
+
+	VectorCopy( bc, hb[hand].base_c );
+	VectorCopy( bs, hb[hand].base_s );
+	VectorCopy( br, hb[hand].base_r );
 
 	// What the cvars say. Once any size is set, they are the box (a size left at 0 keeps the one it starts from). With no size
 	// set, the position and the rotation are moved from the box it starts from, so changing them always does something
@@ -1201,6 +1206,37 @@ void VR_MeleeFrame( void )
 		HB_CacheStore( hb[1].model );
 
 	HB_HandsTouch( now, dt );
+
+	// The box a weapon starts from is written into its cvars, so there are numbers to see and to change (and vr_weapon_save saves
+	// them). The left weapon of a dual wield: when none is set. The right weapon: when there was no mesh to fit one from
+	if( hb[0].cur.valid && Q_strcmp( hb[0].model, "left_fist" ) && Q_strcmp( hb[0].model, "left_hand" )
+		&& vr_hbl_sx.value <= 0.01f && vr_hbl_sy.value <= 0.01f && vr_hbl_sz.value <= 0.01f )
+	{
+		gEngfuncs.Cvar_SetValue( "vr_hbl_x", hb[0].base_c[0] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_y", hb[0].base_c[1] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_z", hb[0].base_c[2] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_sx", hb[0].base_s[0] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_sy", hb[0].base_s[1] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_sz", hb[0].base_s[2] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_pitch", hb[0].base_r[0] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_yaw", hb[0].base_r[1] );
+		gEngfuncs.Cvar_SetValue( "vr_hbl_roll", hb[0].base_r[2] );
+	}
+
+	if( hb[1].cur.valid && hb[1].cur.cls != HB_FIST && hb_fit_attempts >= 30 && !hb_fit_done
+		&& vr_hb_sx.value <= 0.01f && vr_hb_sy.value <= 0.01f && vr_hb_sz.value <= 0.01f )
+	{
+		gEngfuncs.Cvar_SetValue( "vr_hb_x", hb[1].base_c[0] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_y", hb[1].base_c[1] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_z", hb[1].base_c[2] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_sx", hb[1].base_s[0] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_sy", hb[1].base_s[1] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_sz", hb[1].base_s[2] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_pitch", hb[1].base_r[0] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_yaw", hb[1].base_r[1] );
+		gEngfuncs.Cvar_SetValue( "vr_hb_roll", hb[1].base_r[2] );
+		hb_fit_done = true;
+	}
 
 
 	// the first time a weapon is held without a box of its own: fit the box to its mesh
