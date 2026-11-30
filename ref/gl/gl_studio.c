@@ -151,9 +151,31 @@ static qboolean r_dual_on;	// the left weapon of a dual wield is being drawn: it
 static char r_dual_name[64];
 static int r_dual_points;	// meshes of the left weapon that went through the engine's drawing (debug)
 
+// the same model, however its path is written (the game's name and the engine's can differ in the slashes or the folder)
+static qboolean R_StudioSameModelName( const char *a, const char *b )
+{
+	const char *p;
+
+	for( p = a; *p; p++ )
+	{
+		if( *p == '/' || *p == '\\' )
+			a = p + 1;
+	}
+
+	for( p = b; *p; p++ )
+	{
+		if( *p == '/' || *p == '\\' )
+			b = p + 1;
+	}
+
+	return !Q_stricmp( a, b );
+}
+
 static qboolean R_StudioIsDualEntity( void )
 {
-	return r_dual_on && RI.currententity && RI.currententity->model && !Q_stricmp( RI.currententity->model->name, r_dual_name );
+	// (the weapon in the right hand is never it, even when both hands hold the same model)
+	return r_dual_on && RI.currententity && RI.currententity != tr.viewent && RI.currententity->model
+		&& R_StudioSameModelName( RI.currententity->model->name, r_dual_name );
 }
 static vec3_t r_dual_origin, r_dual_angles;
 static int r_dual_hits;
@@ -2174,14 +2196,34 @@ static void R_StudioDrawPoints( void )
 		mstudiobone_t *vrbones = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
 		int nb = Q_min( m_pStudioHeader->numbones, MAXSTUDIOBONES );
 
-		if( VR_WantBoneDump( ))
+		if( VR_WantBoneDump( RI.currententity->model->name ))
 		{
 			for( int b = 0; b < m_pStudioHeader->numbones; b++ )
 				gEngfuncs.Con_Printf( "VR weapon bone %d: '%s' (parent %d)\n", b, vrbones[b].name, vrbones[b].parent );
 		}
 
+		int nhidden = 0;
+
 		for( int b = 0; b < nb; b++ )
+		{
 			bonehide[b] = VR_ViewModelBoneHidden( vrbones[b].name );
+			nhidden += bonehide[b] ? 1 : 0;
+		}
+
+		// the left weapon of a dual wield: say once if the list of bones to hide matches none of its bones
+		if( R_StudioIsDualEntity( ) && !nhidden )
+		{
+			static char warned[64];
+
+			if( Q_stricmp( warned, RI.currententity->model->name ))
+			{
+				Q_strncpy( warned, RI.currententity->model->name, sizeof( warned ));
+				gEngfuncs.Con_Printf( "VR: vr_dual_hide_bones matches none of the %d bones of %s, so nothing of its arms is hidden. Its bones are listed below:\n", nb, warned );
+
+				for( int b = 0; b < nb; b++ )
+					gEngfuncs.Con_Printf( "  bone %d '%s'\n", b, vrbones[b].name );
+			}
+		}
 
 		// the arm cut follows the animated wrist of the right hand's weapon
 		if( !r_vr_lfist && ( R_StudioIsDualEntity( ) ? VR_DualCutFollowWanted( ) : VR_CutFollowWanted( )))
@@ -3469,7 +3511,7 @@ static int R_StudioDrawModel( int flags )
 
 	// VR dual wield: whatever the game worked out for the position of its second weapon, it is put at the left hand here,
 	// right before the model is placed. (The game turns the view pitch into the model's pitch the other way round)
-	if( r_dual_on && RI.currententity != tr.viewent && RI.currententity->model && !Q_stricmp( RI.currententity->model->name, r_dual_name ))
+	if( r_dual_on && RI.currententity != tr.viewent && RI.currententity->model && R_StudioSameModelName( RI.currententity->model->name, r_dual_name ))
 	{
 		VectorCopy( r_dual_origin, RI.currententity->origin );
 		VectorCopy( r_dual_angles, RI.currententity->angles );

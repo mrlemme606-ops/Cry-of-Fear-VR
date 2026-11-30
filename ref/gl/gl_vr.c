@@ -201,7 +201,7 @@ static CVAR_DEFINE_AUTO( vr_sky_dome, "0", 0, "1 = draw the sky models (sky_sphe
 static CVAR_DEFINE_AUTO( vr_hide_crosshair, "1", FCVAR_ARCHIVE, "1 = switch the game's crosshair off (the laser and red cross are your aim)" );
 static CVAR_DEFINE_AUTO( vr_physical_crouch, "1", FCVAR_ARCHIVE, "1 = crouching in real life also crouches the character, so you can get through low gaps" );
 static CVAR_DEFINE_AUTO( vr_use_fbo, "0", 0, "1 = render each eye into its own buffer at SteamVR's recommended size (experimental). 0 = render in the window and copy" );
-static CVAR_DEFINE_AUTO( vr_res_boost, "0", FCVAR_ARCHIVE, "EXPERIMENTAL, set it and restart the game (it is only read at the start): draw the 3D picture at the resolution the headset asks for instead of the size of the 1440 window. It can warp the picture and freeze the eyes on some set-ups; changing it while the game runs is not safe" );
+static CVAR_DEFINE_AUTO( vr_res_boost, "0", 0, "EXPERIMENTAL, not saved: start the game with +set vr_res_boost 1 (it is only read at the start): draw the 3D picture at the resolution the headset asks for instead of the size of the 1440 window. It can warp the picture and freeze the eyes on some set-ups; changing it while the game runs is not safe" );
 static CVAR_DEFINE_AUTO( vr_res_scale, "1.0", 0, "with vr_res_boost: how sharp, as a multiple of what the headset asks for (0.8 = lighter on the graphics card, 1.2 = sharper)" );
 static CVAR_DEFINE_AUTO( vr_render_scale, "1.0", 0, "eye image size relative to what SteamVR recommends (needs a new map load or vid_restart to change)" );
 static CVAR_DEFINE_AUTO( vr_finish, "1", 0, "wait for the GPU after submitting the eye images (matches Valve's sample)" );
@@ -936,6 +936,8 @@ static qboolean vr_pose_axes_ok;	// the weapon can be drawn straight from its ax
 static qboolean vr_pose_valid;
 static vec3_t vr_pose_f, vr_pose_l, vr_pose_u;
 static qboolean vr_dump_bones_done;
+static char vr_dump_bones_model[4][64];
+static int vr_dump_bones_n;
 static int vr_dbg_ent = -1;
 static vec3_t vr_dbg_normal;	// the surface normal of the last VR_TraceRay hit
 static float vr_dbg_fraction;
@@ -1885,13 +1887,26 @@ void VR_ViewModelClip( qboolean on )
 }
 
 // bones: the left arm is found by bone name. vr_vm_dump_tex 2 prints them
-qboolean VR_WantBoneDump( void )
+// vr_vm_dump_tex 2: the bones of each model that is drawn as a viewmodel, once per model
+qboolean VR_WantBoneDump( const char *modelname )
 {
-	if( vr_vm_dump_tex.value < 2.0f || vr_dump_bones_done )
+	int i;
+
+	if( vr_vm_dump_tex.value < 2.0f )
 		return false;
+
+	for( i = 0; i < vr_dump_bones_n; i++ )
+	{
+		if( !Q_stricmp( vr_dump_bones_model[i], modelname ))
+			return false;
+	}
+
+	if( vr_dump_bones_n < 4 )
+		Q_strncpy( vr_dump_bones_model[vr_dump_bones_n++], modelname, sizeof( vr_dump_bones_model[0] ));
 
 	vr_dump_bones_done = true;
 	vr_dump_done = true;
+	gEngfuncs.Con_Printf( "VR bones of %s:\n", modelname );
 	return true;
 }
 
@@ -2241,7 +2256,7 @@ static const char *vr_builtin_profiles[][2] =
 	{ "v_m16", "vr_vm_grip_x 6\nvr_vm_grip_y -2.5\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 8\nvr_rl_grip_x 18\nvr_rl_grip_y 0\nvr_rl_grip_z 0\n\nvr_hb_x 7.12818\nvr_hb_y -0.127651\nvr_hb_z 1.6\nvr_hb_sx 38.8224\nvr_hb_sy 3.1589\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
 	{ "v_mobile", "vr_vm_grip_x 8\nvr_vm_grip_y -4\nvr_vm_grip_z 2\nvr_vm_pitch 0\nvr_vm_yaw -60\nvr_vm_roll -40\nvr_vm_flip_roll 0\nvr_vm_scale 0.6\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch -10\nvr_light_yaw -80\nvr_vm_mirror -1\n\nvr_hb_x 0\nvr_hb_y 0\nvr_hb_z -4\nvr_hb_sx 4\nvr_hb_sy 4\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
 	{ "v_mp5", "vr_vm_grip_x 10\nvr_vm_grip_y -4\nvr_vm_grip_z -5\nvr_vm_pitch 5\nvr_vm_yaw -4\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.4\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 40\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 8\nvr_rl_grip_x 20\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
-	{ "v_nightstick", "vr_vm_grip_x 8\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch 95\nvr_vm_yaw -150\nvr_vm_roll -90\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n" },
+	{ "v_nightstick", "vr_vm_grip_x 8\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch 95\nvr_vm_yaw -150\nvr_vm_roll -90\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n\nvr_hb_x 3\nvr_hb_y -5\nvr_hb_z -2\nvr_hb_sx 18\nvr_hb_sy 5\nvr_hb_sz 3\nvr_hb_pitch 30\nvr_hb_yaw -110\nvr_hb_roll 0" },
 	{ "v_p345", "vr_vm_grip_x 14\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
 	{ "v_revolver", "vr_vm_grip_x 13\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
 	{ "v_rifle", "vr_vm_grip_x 3\nvr_vm_grip_y -2\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.3\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 10\nvr_rl_grip_x 14\nvr_rl_grip_y -2\nvr_rl_grip_z 0\n\nvr_hb_x 10.5231\nvr_hb_y -0.607044\nvr_hb_z 0\nvr_hb_sx 44.4722\nvr_hb_sy 2.94202\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
@@ -2359,7 +2374,8 @@ static void VR_DualLoadSettings( const char *model )
 
 	Q_strncpy( vr_dual_model, model, sizeof( vr_dual_model ));
 
-	// (x y z pitch yaw roll scale cut ...) the arm cut starts at 6 behind the wrist for every weapon
+	// (x y z pitch yaw roll scale cut cut_pitch cut_yaw, then the box: x y z sx sy sz pitch yaw roll) the arm cut starts at 6
+	// behind the wrist, and there is no box until the weapon says what it starts with (gl_vr_melee.c)
 	for( i = 0; i < ARRAYSIZE( vr_dual_keys ); i++ )
 		gEngfuncs.Cvar_SetValue( vr_dual_keys[i], ( i == 6 ) ? 1.0f : ( i == 7 ? 6.0f : 0.0f ));
 
@@ -2370,11 +2386,13 @@ static void VR_DualLoadSettings( const char *model )
 		VR_ApplyCfgFile( file );
 	else
 	{
-		// the built-in left hand positions of the weapons that are held differently on the left (x y z pitch yaw roll scale)
-		static const struct { const char *name; float v[7]; } defaults[] =
+		// the built-in settings of the weapons that are held differently in the left hand. The others start from the box of
+		// the same weapon in the right hand
+		static const struct { const char *name; float v[19]; } defaults[] =
 		{
-			{ "v_branch", { -2.0f, -2.0f, 3.0f, 30.0f, 0.0f, -50.0f, 1.0f } },
-			{ "v_switchblade", { -5.0f, -1.0f, 3.5f, 40.0f, -100.0f, -90.0f, 1.0f } },
+			{ "v_branch", { -2, -2, 3, 30, 0, -50, 1, 3.5f, -40, 0, -1, -2, 3, 20, 3, 3, 60, 60, 0 } },
+			{ "v_nightstick", { 0, 0, 0, 0, 0, 0, 1, 5, 0, 0, 4, 4, -2, 18, 5, 3, 30, 105, 0 } },
+			{ "v_switchblade", { -5, -1, 3.5f, 40, -100, -90, 1, 5, 0, 0, 2.5f, 0, -4, 10, 3, 3, 50, 10, 0 } },
 		};
 
 		for( i = 0; i < ARRAYSIZE( defaults ); i++ )
@@ -2384,19 +2402,10 @@ static void VR_DualLoadSettings( const char *model )
 			if( Q_stricmp( fbase, defaults[i].name ))
 				continue;
 
-			for( k = 0; k < 7; k++ )
+			for( k = 0; k < ARRAYSIZE( vr_dual_keys ) && k < 19; k++ )
 				gEngfuncs.Cvar_SetValue( vr_dual_keys[k], defaults[i].v[k] );
 		}
 	}
-
-	// the arm cut of these is the same for everyone, whatever a file says
-	if( !Q_stricmp( fbase, "v_branch" ))
-	{
-		gEngfuncs.Cvar_SetValue( "vr_dual_cut", 3.5f );
-		gEngfuncs.Cvar_SetValue( "vr_dual_cut_pitch", -40.0f );
-	}
-	else if( !Q_stricmp( fbase, "v_switchblade" ) || !Q_stricmp( fbase, "v_nightstick" ))
-		gEngfuncs.Cvar_SetValue( "vr_dual_cut", 5.0f );
 }
 
 static void VR_WeaponSaveLeft_f( void )
@@ -5378,6 +5387,7 @@ void VR_FinishFrame( void )
 	{
 		vr_dump_done = false;
 		vr_dump_bones_done = false;
+		vr_dump_bones_n = 0;
 		gEngfuncs.Cvar_SetValue( "vr_vm_dump_tex", 0.0f );
 	}
 

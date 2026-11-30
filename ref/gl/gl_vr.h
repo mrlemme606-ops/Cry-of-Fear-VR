@@ -107,7 +107,7 @@ qboolean VR_CutFollowWanted( void );
 qboolean VR_CutBoneMatch( int side, const char *bonename );
 void VR_DrawArmCap( void );
 qboolean VR_ViewModelFrozen( void );
-qboolean VR_WantBoneDump( void );
+qboolean VR_WantBoneDump( const char *modelname );
 qboolean VR_ViewModelBoneHidden( const char *bonename );
 qboolean VR_ViewModelLock( int *seq, float *frame );
 qboolean VR_IsIdleLabel( const char *label );

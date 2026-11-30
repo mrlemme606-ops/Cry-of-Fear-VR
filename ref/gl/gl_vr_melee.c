@@ -70,10 +70,10 @@ static CVAR_DEFINE_AUTO( vr_hb_lf_yaw, "0", FCVAR_ARCHIVE, "left fist collider: 
 static CVAR_DEFINE_AUTO( vr_hb_lf_roll, "0", FCVAR_ARCHIVE, "left fist collider: extra roll degrees" );
 
 // the universal left hand at rest (nothing in it, and it cannot punch): it blocks, and the two hands and what they hold push each other
-static CVAR_DEFINE_AUTO( vr_hb_lh_x, "2", FCVAR_ARCHIVE, "left hand collider: centre, units forward of the hand" );
-static CVAR_DEFINE_AUTO( vr_hb_lh_y, "0", FCVAR_ARCHIVE, "left hand collider: to the left" );
-static CVAR_DEFINE_AUTO( vr_hb_lh_z, "0", FCVAR_ARCHIVE, "left hand collider: up" );
-static CVAR_DEFINE_AUTO( vr_hb_lh_sx, "9", FCVAR_ARCHIVE, "left hand collider: size along the hand (units)" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_x, "-1.5", FCVAR_ARCHIVE, "left hand collider: centre, units forward of the hand" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_y, "-0.5", FCVAR_ARCHIVE, "left hand collider: to the left" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_z, "-3.5", FCVAR_ARCHIVE, "left hand collider: up" );
+static CVAR_DEFINE_AUTO( vr_hb_lh_sx, "5", FCVAR_ARCHIVE, "left hand collider: size along the hand (units)" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_sy, "5", FCVAR_ARCHIVE, "left hand collider: size sideways" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_sz, "5", FCVAR_ARCHIVE, "left hand collider: size up/down" );
 static CVAR_DEFINE_AUTO( vr_hb_lh_pitch, "0", FCVAR_ARCHIVE, "left hand collider: pitch (degrees)" );
