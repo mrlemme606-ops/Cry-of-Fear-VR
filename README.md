@@ -53,22 +53,11 @@ Basic controls:
 
 ## Known issues
 
-**Melee**
-- Melee hits are not reliable. Enemies are hit most of the time, but swings at planks and other breakable objects can still miss.
-
 **Lighting**
 - The glow of the phone flashlight can flicker or change colour (yellow, orange, green, etc.).
 
 **Visuals**
 - Notes and some UI elements can be small and hard to read.
-
-**Dual wielding and weapons**
-- Arm and sleeve cutting on the left hand is not perfect. A nightstick in the left hand shows the whole arm.
-- Dual Wielding may provide some unaccounted for jank.
-
-**Movement**
-- Walking can feel slow for a few seconds after saving at a tape recorder.
-- Not so smooth walking with a bit of jank
 
 **Hardware**
 - Only tested on a Quest 2 through SteamVR. Other headsets and controllers are untested. (feel free to report results)
