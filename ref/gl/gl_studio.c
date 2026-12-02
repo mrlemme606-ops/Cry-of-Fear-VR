@@ -2077,6 +2077,24 @@ static void R_StudioSubmitMesh( short *ptricmds, vec3_t *pstudionorms, float s, 
 	}
 }
 
+// the weapon is drawn in its resting pose right now (the idle the weapon is held in), not in the middle of an animation
+static qboolean R_StudioSeqIsIdle( void )
+{
+	mstudioseqdesc_t *sd;
+	int seq;
+
+	if( !m_pStudioHeader || !RI.currententity || m_pStudioHeader->numseq <= 0 )
+		return false;
+
+	seq = RI.currententity->curstate.sequence;
+
+	if( seq < 0 || seq >= m_pStudioHeader->numseq )
+		return false;
+
+	sd = (mstudioseqdesc_t *)((byte *)m_pStudioHeader + m_pStudioHeader->seqindex) + seq;
+	return VR_IsIdleLabel( sd->label ) && !Q_stristr( sd->label, "sprint" );
+}
+
 /*
 ===============
 R_VRAdjustBones
@@ -2095,7 +2113,11 @@ static void R_VRAdjustBones( void )
 		return;
 
 	VR_CenterFinish();
-	VR_HbFitFinish();
+
+	// the collider is only ever fitted to the weapon at rest: a mesh caught in the middle of a draw, a reload or a shot gives a box
+	// somewhere else (and uses up the tries, so the box it ends with is a made-up one)
+	if( R_StudioSeqIsIdle( ))
+		VR_HbFitFinish();
 	VR_ReloadZoneFlush();
 
 	if( !VR_ReloadBoltOffset( off ))
@@ -2313,7 +2335,7 @@ static void R_StudioDrawPoints( void )
 		}
 
 		// the weapon collider fits itself to the mesh of the weapon (not the arms)
-		if( RI.currententity == tr.viewent && !dualdraw && VR_HbFitWanted( ))
+		if( RI.currententity == tr.viewent && !dualdraw && VR_HbFitWanted( ) && R_StudioSeqIsIdle( ))
 		{
 			byte arm[MAXSTUDIOBONES];
 

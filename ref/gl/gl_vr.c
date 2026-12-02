@@ -1571,6 +1571,29 @@ static qboolean VR_ContainsNoCase( const char *s, const char *frag )
 	return false;
 }
 
+// The animations of a gun with no bullet left are named like the normal ones with "noshot" added (draw_noshot, holster_noshot,
+// sprint_to_noshot, idle1_noshot...). That "shot" inside "noshot" made every one of them match the list of animations that
+// play (shoot+fire+shot), so after the last bullet the draw, holster and sprint animations came back. The word is taken out of
+// a name before it is compared with any list: draw_noshot is a draw, shoot_noshot is still a shot (the dry fire), reload_noshot
+// is still a reload
+static void VR_LabelWithoutNoshot( const char *label, char *out, size_t size )
+{
+	size_t n = 0;
+
+	while( label && *label && n + 1 < size )
+	{
+		if( !Q_strnicmp( label, "noshot", 6 ))
+		{
+			label += 6;
+			continue;
+		}
+
+		out[n++] = *label++;
+	}
+
+	out[n] = 0;
+}
+
 static qboolean VR_ListMatches( const char *list, const char *name, qboolean split_on_space )
 {
 	const char *p = list;
@@ -1629,13 +1652,15 @@ qboolean VR_DualAnimPlays( const char *label )
 	static char last[64];
 	static int seen;
 	qboolean plays;
-	char base[48];
+	char base[48], clean[64];
 
 	if( !label || !label[0] )
 		return false;
 
+	VR_LabelWithoutNoshot( label, clean, sizeof( clean ));
+
 	// the animations named in vr_dual_anim_play always play
-	plays = VR_ListMatches( vr_dual_anim_play.string, label, false );
+	plays = VR_ListMatches( vr_dual_anim_play.string, clean, false );
 
 	// a gun on the left hand also plays every animation that is not idle, drawing or reloading (the name of its firing
 	// animation is not known for every weapon). A weapon that is swung by hand never plays any
@@ -1644,7 +1669,7 @@ qboolean VR_DualAnimPlays( const char *label )
 		VR_ModelBaseName( vr_dual_model, base, sizeof( base ));
 
 		if( !VR_ListMatches( vr_melee_models.string, base, true ))
-			plays = !VR_ListMatches( vr_dual_anim_hold.string, label, false );
+			plays = !VR_ListMatches( vr_dual_anim_hold.string, clean, false );
 	}
 
 	// a shot of the left gun starts: the muzzle flash is drawn for a moment
@@ -1655,7 +1680,7 @@ qboolean VR_DualAnimPlays( const char *label )
 		{
 			Q_strncpy( lastshot, label, sizeof( lastshot ));
 
-			if( plays && ( VR_ContainsNoCase( label, "shoot" ) || VR_ContainsNoCase( label, "fire" ) || VR_ContainsNoCase( label, "shot" )))
+			if( plays && ( VR_ContainsNoCase( clean, "shoot" ) || VR_ContainsNoCase( clean, "fire" ) || VR_ContainsNoCase( clean, "shot" )))
 				vr_dual_flash_until = ( gp_cl ? gp_cl->time : 0.0 ) + 0.07;
 		}
 	}
@@ -3227,14 +3252,17 @@ static void VR_ApplyBuiltinProfile( const char *base )
 qboolean VR_AnimPlays( int seq, const char *label )
 {
 	int mask = (int)vr_anim_mask.value;
+	char clean[64];
 
-	if( vr_vm_camera && label && VR_ContainsNoCase( label, "shoot" ))
+	VR_LabelWithoutNoshot( label, clean, sizeof( clean ));
+
+	if( vr_vm_camera && label && VR_ContainsNoCase( clean, "shoot" ))
 		return true;
 
 	if( mask != 0 )
 		return seq >= 0 && seq < 24 && FBitSet( mask, 1 << seq );
 
-	return label && label[0] && VR_ListMatches( vr_anim_play.string, label, true );
+	return label && label[0] && VR_ListMatches( vr_anim_play.string, clean, true );
 }
 
 int VR_AnimMask( void )
