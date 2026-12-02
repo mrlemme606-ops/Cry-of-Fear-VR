@@ -3291,7 +3291,18 @@ static void VR_UpdateWeaponProfile( void )
 	if( !vr_tune_have_base )
 	{
 		for( i = 0; i < VR_TUNE_COUNT; i++ )
+		{
 			vr_tune_base[i] = vr_tune_vars[i]->value;
+
+			// the animation list is only ever what a weapon's own file says: the base of every other weapon is "by name"
+			// (shooting and reloading play, drawing and holstering hold still). A stray value here made every weapon
+			// that had no file of its own play its draw and holster animations again
+			if( vr_tune_vars[i] == &vr_anim_mask )
+			{
+				vr_tune_base[i] = 0.0f;
+				gEngfuncs.Cvar_SetValue( "vr_anim_mask", 0.0f );
+			}
+		}
 
 		vr_tune_have_base = true;
 	}

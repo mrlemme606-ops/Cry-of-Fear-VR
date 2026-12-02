@@ -2260,7 +2260,9 @@ static void R_StudioDrawPoints( void )
 		}
 
 		// the arm cut follows the animated wrist of the right hand's weapon
-		if( !r_vr_lfist && ( dualdraw ? VR_DualCutFollowWanted( ) : VR_CutFollowWanted( )))
+		// (not for the left weapon of a dual wield: its cut is the one vr_dual_cut, vr_dual_cut_pitch and vr_dual_cut_yaw describe,
+		// relative to the controller. Following the wrist of its model overrode all three)
+		if( !r_vr_lfist && !dualdraw && VR_CutFollowWanted( ))
 		{
 			// side 2 is the left weapon of a dual wield: the arm that holds it is its left arm, so the left wrist bone is the one
 			qboolean dualent = dualdraw;
