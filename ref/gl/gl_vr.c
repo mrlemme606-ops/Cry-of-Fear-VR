@@ -201,7 +201,7 @@ static CVAR_DEFINE_AUTO( vr_sky_dome, "0", 0, "1 = draw the sky models (sky_sphe
 static CVAR_DEFINE_AUTO( vr_hide_crosshair, "1", FCVAR_ARCHIVE, "1 = switch the game's crosshair off (the laser and red cross are your aim)" );
 static CVAR_DEFINE_AUTO( vr_physical_crouch, "1", FCVAR_ARCHIVE, "1 = crouching in real life also crouches the character, so you can get through low gaps" );
 static CVAR_DEFINE_AUTO( vr_use_fbo, "0", 0, "1 = render each eye into its own buffer at SteamVR's recommended size (experimental). 0 = render in the window and copy" );
-static CVAR_DEFINE_AUTO( vr_res_boost, "0", 0, "EXPERIMENTAL, not saved: start the game with +set vr_res_boost 1 (it is only read at the start): draw the 3D picture at the resolution the headset asks for instead of the size of the 1440 window. It can warp the picture and freeze the eyes on some set-ups; changing it while the game runs is not safe" );
+static CVAR_DEFINE_AUTO( vr_res_boost, "1", FCVAR_ARCHIVE, "1 = the 3D picture is drawn at the resolution SteamVR / Virtual Desktop asks for, whatever the size of the 1440 window (the HUD and menus stay at the window's size). It is worked out once, when the game starts: change it and restart. 0 = the 3D picture is as sharp as the window" );
 static CVAR_DEFINE_AUTO( vr_res_scale, "1.0", 0, "with vr_res_boost: how sharp, as a multiple of what the headset asks for (0.8 = lighter on the graphics card, 1.2 = sharper)" );
 static CVAR_DEFINE_AUTO( vr_render_scale, "1.0", 0, "eye image size relative to what SteamVR recommends (needs a new map load or vid_restart to change)" );
 static CVAR_DEFINE_AUTO( vr_finish, "1", 0, "wait for the GPU after submitting the eye images (matches Valve's sample)" );
@@ -4230,14 +4230,22 @@ static void VR_AutoResolution( int eye )
 	fy = bound( 0.25f, vr.eye_bounds[0][3] - vr.eye_bounds[0][2], 1.2f );
 
 	need = Q_max(( rw * vr_res_scale.value ) / ( fx * gpGlobals->width ), ( rh * vr_res_scale.value ) / ( fy * gpGlobals->height ));
+
+	// not more than 4096 pixels on a side: that is what the textures of the game's own screen effects can follow (the next
+	// power of two above 2304 is 4096, above 4096 it is 8192, four times as much memory)
+	need = Q_min( need, 4096.0f / (float)Q_max( gpGlobals->width, gpGlobals->height ));
 	need = bound( 1.0f, need, 4.0f );
 	need = floor( need * 20.0f + 0.5f ) / 20.0f;
 
-	if( need > 1.04f )
-	{
-		gEngfuncs.Con_Printf( "VR: the 3D picture is drawn at %.2fx the window (headset asks for %ux%u): r_scene_scale %.2f\n", need, rw, rh, need );
+	// (a size of an earlier session is replaced by this one, also when this one is 1)
+	if( need < 1.04f )
+		need = 1.0f;
+
+	if( fabs( scene->value - need ) > 0.001f )
 		gEngfuncs.Cvar_SetValue( "r_scene_scale", need );
-	}
+
+	gEngfuncs.Con_Printf( "VR: the 3D picture is drawn at %.2fx the window = %dx%d (headset asks for %ux%u, the lens shows %.0f%% x %.0f%% of the picture)\n",
+		need, (int)( gpGlobals->width * need + 0.5f ), (int)( gpGlobals->height * need + 0.5f ), rw, rh, fx * 100.0f, fy * 100.0f );
 }
 
 void VR_SetupEyeView( int eye, const ref_viewpass_t *game, ref_viewpass_t *out )

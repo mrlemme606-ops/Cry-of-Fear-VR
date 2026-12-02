@@ -1129,6 +1129,8 @@ void R_RenderScene( void )
 	R_DrawEntitiesOnList();
 
 	R_DrawWaterSurfaces();
+
+	VR_CofAfterPass();	// no-op unless a VR frame with Cry of Fear's client.dll
 }
 
 void R_GammaChanged( qboolean do_reset_gamma )

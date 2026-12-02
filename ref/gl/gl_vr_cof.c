@@ -115,6 +115,11 @@ static struct
 	qboolean	dual_ok;
 	int		s_scr[2];
 	qboolean	scr_ok;
+	qboolean	water_wr;		// the water object can be written (its ready flag)
+	qboolean	scr_patched;
+	qboolean	big_failed;
+	int		big_rebuilds;
+	int		big_told_w;
 	qboolean	lights_ok;
 
 	qboolean	in_frame;
@@ -311,6 +316,7 @@ static void COF_Resolve( void )
 
 		cof.waterofs = (float *)( base + COF_RVA( COF_WATER_OFFSET ));
 		cof.waterobj = (const float *)( base + COF_RVA( COF_WATER_OBJ ));
+		cof.water_wr = COF_Readable( cof.waterobj, 32, true );
 		cof.water_ok = false;
 
 		if( COF_CodeRefs( base, COF_FN_WATER, 0x800, water_vars, 1 ) && COF_Readable( cof.waterofs, 16, false ) && !memcmp( cof.waterofs, water_stock, 16 ))
@@ -563,6 +569,90 @@ static void COF_WaterShift( const float *eyeangles )
 	cof.water_patched = true;
 }
 
+// The game's screen effects (the water: three copies of the picture and a shader pass over it) copy the picture from the bottom
+// left corner of the bound buffer, w * h pixels, with w and h its own idea of the screen size, which is the window (1440). The
+// 3D picture of an eye can be bigger than the window (r_scene_scale: the picture is drawn at the resolution of the headset). Then
+// the copy only got the bottom left 1440 pixels of it, blown up over the whole picture. That was the zoom that grew with the
+// resolution. The copy has to be as big as the picture, and the textures it is copied into have to be that big too: they are
+// made once, when the effect is first used, as the next power of two above the screen size. So while a picture bigger than the
+// window is drawn, the game is told that its screen is that big, and if its textures are smaller it is made to build them again.
+// (The screen size is put back after every picture, see VR_CofAfterPass: the HUD lays itself out from it)
+static void COF_FitScreenSize( int w, int h )
+{
+	volatile byte *ready = (volatile byte *)(uintptr_t)cof.waterobj + 9;
+	float texw = 0.0f, texh = 0.0f;
+	qboolean built = false;
+
+	if( cof.water_wr )
+	{
+		texw = cof.waterobj[3];
+		texh = cof.waterobj[4];
+		built = *ready != 0 && texw >= 16.0f && texw <= 16384.0f && texh >= 16.0f && texh <= 16384.0f;
+	}
+
+	// a picture that is not bigger than the window: like always
+	if( w <= cof.s_scr[0] && h <= cof.s_scr[1] )
+	{
+		cof.scrsize[0] = w;
+		cof.scrsize[1] = h;
+		cof.scr_patched = true;
+		return;
+	}
+
+	// the effect can only be told a bigger size when its textures can follow
+	if( cof.big_failed || !cof.water_wr || w > 8192 || h > 8192 )
+	{
+		cof.scrsize[0] = Q_min( w, cof.s_scr[0] );
+		cof.scrsize[1] = Q_min( h, cof.s_scr[1] );
+		cof.scr_patched = true;
+		return;
+	}
+
+	cof.scrsize[0] = w;
+	cof.scrsize[1] = h;
+	cof.scr_patched = true;
+
+	if( !built )
+		return;	// not made yet (or the effect is off): it is made, at this size, when it is first used
+
+	if( texw >= w && texh >= h )
+	{
+		if( cof.big_told_w != w )
+		{
+			cof.big_told_w = w;
+			gEngfuncs.Con_Printf( "VR: the game's screen effects work at the full %dx%d of the picture (their textures are %.0fx%.0f)\n", w, h, texw, texh );
+		}
+
+		return;
+	}
+
+	// built for the window: have the game build them again, now, at this size
+	if( cof.big_rebuilds >= 3 )
+	{
+		cof.big_failed = true;
+		gEngfuncs.Con_Printf( S_ERROR "VR: the game's screen effects would not grow to %dx%d (textures stay %.0fx%.0f): they are kept at the window's size, the picture may look zoomed\n", w, h, texw, texh );
+		cof.scrsize[0] = Q_min( w, cof.s_scr[0] );
+		cof.scrsize[1] = Q_min( h, cof.s_scr[1] );
+		return;
+	}
+
+	cof.big_rebuilds++;
+	*ready = 0;
+	gEngfuncs.Con_Printf( "VR: the game's screen effects are rebuilt for the %dx%d picture (they were %.0fx%.0f)\n", w, h, texw, texh );
+}
+
+// after every R_RenderScene of a VR frame: the game's screen size is the window's again for everything that is not a 3D picture
+void VR_CofAfterPass( void )
+{
+	if( cof.in_frame && cof.scr_ok && cof.scr_patched && cof.s_scr[0] > 0 )
+	{
+		cof.scrsize[0] = cof.s_scr[0];
+		cof.scrsize[1] = cof.s_scr[1];
+	}
+
+	cof.scr_patched = false;
+}
+
 // before every R_RenderScene of a VR frame, after the engine built RI.frustum
 void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const float *eyeangles )
 {
@@ -595,16 +685,14 @@ void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const
 	COF_Relight();
 	COF_WaterShift( eyeangles );
 
-	// the water effect copies the screen from the bottom left corner, at this size
+	// the game's screen effects copy the picture from the bottom left corner of what is bound, at the size of the game's
+	// screen. The size is made the size of the picture that is being drawn (see COF_FitScreenSize)
 	if( cof.scr_ok && vr_cof_watersize.value != 0.0f && cof.s_scr[0] > 0 && cof.s_scr[1] > 0 )
 	{
 		int w, h;
 
 		if( VR_GetPassSize( &w, &h ))
-		{
-			cof.scrsize[0] = Q_min( w, cof.s_scr[0] );
-			cof.scrsize[1] = Q_min( h, cof.s_scr[1] );
-		}
+			COF_FitScreenSize( w, h );
 	}
 
 	cof.last_pass_arm = *cof.arm;
@@ -675,6 +763,7 @@ void VR_CofBeginFrame( void ) { }
 qboolean VR_CofFrameArmed( void ) { return false; }
 void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const float *eyeangles ) { }
 void VR_CofEndFrame( void ) { }
+void VR_CofAfterPass( void ) { }
 void VR_CofSetHandLight( qboolean valid, qboolean omni, qboolean phone, const float *start, const float *dir, const float *spot ) { }
 
 static void VR_CofStatus_f( void )
