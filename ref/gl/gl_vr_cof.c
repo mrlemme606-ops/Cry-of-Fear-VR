@@ -569,6 +569,52 @@ static void COF_WaterShift( const float *eyeangles )
 	cof.water_patched = true;
 }
 
+// Make the three screen-sized textures of the water effect (the copy of the picture, the black and white mask, the refraction
+// picture: ids at +20, +24 and +32 of its object, size in floats at +12 and +16) as big as the picture needs. The game makes them
+// with plain GL calls, so this is the same thing, without waiting for its own set-up code to run again.
+static qboolean COF_GrowWaterTextures( int w, int h )
+{
+	GLuint *obj = (GLuint *)(uintptr_t)cof.waterobj;
+	float *fobj = (float *)(uintptr_t)cof.waterobj;
+	const int slots[3] = { 5, 6, 8 };
+	float nw = 2.0f, nh = 2.0f;
+	GLint prev = 0;
+	GLenum err;
+	int i;
+
+	while( nw < w ) nw *= 2.0f;
+	while( nh < h ) nh *= 2.0f;
+
+	if( nw > 8192.0f || nh > 8192.0f )
+		return false;
+
+	for( i = 0; i < 3; i++ )
+		if( obj[slots[i]] == 0 )
+			return false;
+
+	while( pglGetError( ));	// (nothing of the game's is blamed on this)
+	pglGetIntegerv( GL_TEXTURE_BINDING_2D, &prev );
+
+	for( i = 0; i < 3; i++ )
+	{
+		pglBindTexture( GL_TEXTURE_2D, obj[slots[i]] );
+		pglTexImage2D( GL_TEXTURE_2D, 0, GL_RGB, (int)nw, (int)nh, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL );
+	}
+
+	pglBindTexture( GL_TEXTURE_2D, prev );
+	err = pglGetError();
+
+	if( err != GL_NO_ERROR )
+	{
+		gEngfuncs.Con_Printf( S_ERROR "VR: the game's screen effect textures could not be made %.0fx%.0f (GL error 0x%X)\n", nw, nh, err );
+		return false;
+	}
+
+	fobj[3] = nw;
+	fobj[4] = nh;
+	return true;
+}
+
 // The game's screen effects (the water: three copies of the picture and a shader pass over it) copy the picture from the bottom
 // left corner of the bound buffer, w * h pixels, with w and h its own idea of the screen size, which is the window (1440). The
 // 3D picture of an eye can be bigger than the window (r_scene_scale: the picture is drawn at the resolution of the headset). Then
@@ -626,8 +672,8 @@ static void COF_FitScreenSize( int w, int h )
 		return;
 	}
 
-	// built for the window: have the game build them again, now, at this size
-	if( cof.big_rebuilds >= 3 )
+	// built for the window: make them as big as the picture
+	if( !COF_GrowWaterTextures( w, h ))
 	{
 		cof.big_failed = true;
 		gEngfuncs.Con_Printf( S_ERROR "VR: the game's screen effects would not grow to %dx%d (textures stay %.0fx%.0f): they are kept at the window's size, the picture may look zoomed\n", w, h, texw, texh );
@@ -636,9 +682,8 @@ static void COF_FitScreenSize( int w, int h )
 		return;
 	}
 
-	cof.big_rebuilds++;
-	*ready = 0;
-	gEngfuncs.Con_Printf( "VR: the game's screen effects are rebuilt for the %dx%d picture (they were %.0fx%.0f)\n", w, h, texw, texh );
+	cof.big_told_w = w;
+	gEngfuncs.Con_Printf( "VR: the game's screen effects were grown from %.0fx%.0f to %.0fx%.0f for the %dx%d picture\n", texw, texh, cof.waterobj[3], cof.waterobj[4], w, h );
 }
 
 // after every R_RenderScene of a VR frame: the game's screen size is the window's again for everything that is not a 3D picture
@@ -752,6 +797,11 @@ static void VR_CofStatus_f( void )
 	gEngfuncs.Con_Printf( "  frames armed %d, passes re-armed %d, frames skipped (nothing armed) %d\n", cof.frames, cof.passes, cof.skipped );
 	gEngfuncs.Con_Printf( "  now: arm %d, inner %d, sky entities waiting %d, last snapshot arm %d inner %d skyentities %d\n",
 		*cof.arm, *cof.inner, *cof.skycount, cof.s_arm, cof.s_inner, cof.s_skycount );
+	gEngfuncs.Con_Printf( "  screen effect size: patch %s, writable object %s, window size %d x %d, the game's screen size now %d x %d\n",
+		cof.scr_ok ? "possible" : "NOT possible", cof.water_wr ? "yes" : "NO", cof.s_scr[0], cof.s_scr[1], cof.scr_ok ? cof.scrsize[0] : 0, cof.scr_ok ? cof.scrsize[1] : 0 );
+	if( cof.water_wr )
+		gEngfuncs.Con_Printf( "  screen effect textures: %.0f x %.0f, ready flag %d, grown by me %s, gave up %s\n", cof.waterobj[3], cof.waterobj[4],
+			(int)*((const byte *)cof.waterobj + 9), cof.big_told_w ? "yes" : "no", cof.big_failed ? "YES" : "no" );
 	if( cof.frames == 0 && cof.skipped > 10 )
 		gEngfuncs.Con_Printf( "  the DLL never arms its pass before our picture is drawn: send me this line\n" );
 }
