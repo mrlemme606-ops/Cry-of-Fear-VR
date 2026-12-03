@@ -4244,7 +4244,13 @@ static void VR_AutoResolution( int eye )
 		need = 1.0f;
 
 	if( fabs( scene->value - need ) > 0.001f )
+	{
 		gEngfuncs.Cvar_SetValue( "r_scene_scale", need );
+
+		// the scene buffer is made now, not at the start of the next frame: this first picture would otherwise be drawn at the
+		// window's size and thrown away halfway (a first start looked broken until the game was started a second time)
+		GL_CheckRenderTargets();
+	}
 
 	gEngfuncs.Con_Printf( "VR: the 3D picture is drawn at %.2fx the window = %dx%d (headset asks for %ux%u, the lens shows %.0f%% x %.0f%% of the picture)\n",
 		need, (int)( gpGlobals->width * need + 0.5f ), (int)( gpGlobals->height * need + 0.5f ), rw, rh, fx * 100.0f, fy * 100.0f );

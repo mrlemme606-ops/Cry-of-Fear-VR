@@ -734,9 +734,13 @@ void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const
 	// screen. The size is made the size of the picture that is being drawn (see COF_FitScreenSize)
 	if( cof.scr_ok && vr_cof_watersize.value != 0.0f && cof.s_scr[0] > 0 && cof.s_scr[1] > 0 )
 	{
-		int w, h;
+		int w = 0, h = 0;
 
-		if( VR_GetPassSize( &w, &h ))
+		// the size of the buffer the 3D picture is drawn into: the scene buffer (r_scene_scale), or the window. (VR_GetPassSize is
+		// only the eyes' own buffers' size, which is 0 when the picture is drawn into the scene buffer, as it is by default)
+		GL_GetSceneTargetSize( &w, &h );
+
+		if( w > 0 && h > 0 )
 			COF_FitScreenSize( w, h );
 	}
 
