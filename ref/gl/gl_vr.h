@@ -51,6 +51,8 @@ qboolean vr_dual_hide_game_copy( void );
 qboolean vr_dual_hide_any( void );
 const char *VR_CurrentWeaponModel( void );
 void VR_CofEndFrame( void );
+void VR_ProbeStage( const char *stage );
+void VR_ProbeFrameEnd( void );
 void VR_CofAfterPass( void );	// after each R_RenderScene: the game's screen size is the window's again
 qboolean VR_GetPassSize( int *width, int *height );
 qboolean VR_BeginEventPose( void );

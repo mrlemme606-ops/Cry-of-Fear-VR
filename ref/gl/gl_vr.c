@@ -231,6 +231,7 @@ static CVAR_DEFINE_AUTO( vr_melee_models, "fist+actions+axe+branch+nightstick+sl
 static CVAR_DEFINE_AUTO( vr_omni_models, "flare+lantern", 0, "weapon model names that light up everything around your hand (flare, lantern). Separate with +" );
 static CVAR_DEFINE_AUTO( vr_lhand, "1", FCVAR_ARCHIVE, "1 = a left hand is drawn at your left controller" );
 static void VR_HandDebug_f( void );
+static void VR_GlProbe_f( void );
 static CVAR_DEFINE_AUTO( vr_lfist, "1", FCVAR_ARCHIVE, "1 = a free left hand that can throw a punch (the right hand holds nothing, a phone, a flare, a lantern) is the mirrored fist model. 0 = always the universal left hand" );
 static CVAR_DEFINE_AUTO( vr_lfist_x, "0", FCVAR_ARCHIVE, "left fist: move it forward (units), on top of the mirrored hold of the right fist" );
 static CVAR_DEFINE_AUTO( vr_lfist_y, "0", FCVAR_ARCHIVE, "left fist: move it to the left (units)" );
@@ -530,6 +531,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_omni_models );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lhand );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist );
+	gEngfuncs.Cmd_AddCommand( "vr_glprobe", VR_GlProbe_f, "write down the GL viewport, scissor and projection at the stages of one world pass (send me the lines)" );
 	gEngfuncs.Cmd_AddCommand( "vr_hand_debug", VR_HandDebug_f, "count for 2 seconds what is drawn at the left hand (send me the line while the extra hand is there)" );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist_x );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lfist_y );
@@ -5375,6 +5377,49 @@ static void VR_RenderPureTest( int eye )
 	pglBindFramebuffer( GL_FRAMEBUFFER, 0 );
 	pglPopAttrib();
 	GL_SelectTexture( saved_tmu );
+}
+
+// vr_glprobe: for one frame, write down what the GL state is at the stages of the first eye's world pass (the viewport, the scissor, the
+// framebuffer and the projection). If something in the game's own renderer moves any of them while it draws, the stage where it
+// changes shows it
+#ifndef GL_DEPTH_RANGE
+#define GL_DEPTH_RANGE	0x0B70
+#endif
+
+static int vr_glprobe_frames;
+
+static void VR_GlProbe_f( void )
+{
+	vr_glprobe_frames = 2;
+	gEngfuncs.Con_Printf( "VR glprobe: the next frame's first eye is written down\n" );
+}
+
+void VR_ProbeStage( const char *stage )
+{
+	GLint vp[4] = { 0 }, sc[4] = { 0 }, fbo = 0, dm = 0;
+	GLfloat pm[16] = { 0 }, dr[2] = { 0 };
+	int sw = 0, sh = 0;
+
+	if( vr_glprobe_frames <= 0 || !vr.in_eye_pass || vr.cur_eye != 0 )
+		return;
+
+	pglGetIntegerv( GL_VIEWPORT, vp );
+	pglGetIntegerv( GL_SCISSOR_BOX, sc );
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &fbo );
+	pglGetIntegerv( GL_MATRIX_MODE, &dm );
+	pglGetFloatv( GL_PROJECTION_MATRIX, pm );
+	pglGetFloatv( GL_DEPTH_RANGE, dr );
+	GL_GetSceneTargetSize( &sw, &sh );
+
+	gEngfuncs.Con_Printf( "VR glprobe %-14s viewport %d %d %d %d | scissor %s %d %d %d %d | fbo %d | scene %dx%d | proj [0] %.3f [5] %.3f [8] %.3f [9] %.3f | depth %.2f-%.2f | matrixmode 0x%X\n",
+		stage, vp[0], vp[1], vp[2], vp[3], pglIsEnabled( GL_SCISSOR_TEST ) ? "ON" : "off", sc[0], sc[1], sc[2], sc[3], fbo, sw, sh,
+		pm[0], pm[5], pm[8], pm[9], dr[0], dr[1], dm );
+}
+
+void VR_ProbeFrameEnd( void )
+{
+	if( vr_glprobe_frames > 0 )
+		vr_glprobe_frames--;
 }
 
 void VR_FinishFrame( void )

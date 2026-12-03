@@ -1112,6 +1112,7 @@ void R_RenderScene( void )
 	VR_CofBeforePass( RI.frustum.planes, RI.rvp.vieworigin, RI.rvp.viewangles );	// no-op unless a VR frame with Cry of Fear's client.dll
 	R_SetupFrame();
 	R_SetupGL( true );
+	VR_ProbeStage( "after SetupGL" );
 	R_Clear( ~0 );
 
 	R_MarkLeaves();
@@ -1122,13 +1123,16 @@ void R_RenderScene( void )
 
 	R_CheckGLFog();
 	R_DrawWorld();
+	VR_ProbeStage( "after world" );
 	R_CheckFog();
 
 	gEngfuncs.CL_ExtraUpdate ();	// don't let sound get messed up if going slow
 
 	R_DrawEntitiesOnList();
+	VR_ProbeStage( "after entities" );
 
 	R_DrawWaterSurfaces();
+	VR_ProbeStage( "after water" );
 
 	VR_CofAfterPass();	// no-op unless a VR frame with Cry of Fear's client.dll
 }
@@ -1298,6 +1302,7 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 		}
 
 		VR_SetSceneLoop( false );
+		VR_ProbeFrameEnd();
 		VR_CofEndFrame();
 		VR_FinishFrame();
 		return;
