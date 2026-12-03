@@ -117,6 +117,8 @@ static struct
 	qboolean	scr_ok;
 	qboolean	water_wr;		// the water object can be written (its ready flag)
 	qboolean	scr_patched;
+	int		want_sz[2];		// the size the water effect is to be told (set per pass, used only around the game's transparent pass)
+	qboolean	want_valid;
 	qboolean	big_failed;
 	int		big_rebuilds;
 	int		big_told_w;
@@ -686,6 +688,26 @@ static void COF_FitScreenSize( int w, int h )
 	gEngfuncs.Con_Printf( "VR: the game's screen effects were grown from %.0fx%.0f to %.0fx%.0f for the %dx%d picture\n", texw, texh, cof.waterobj[3], cof.waterobj[4], w, h );
 }
 
+// around the game's transparent pass (pfnDrawTransparentTriangles): the water effect lives in it and wants the size of the picture
+void VR_CofScreenBegin( void )
+{
+	if( cof.in_frame && cof.scr_ok && cof.want_valid && cof.s_scr[0] > 0 )
+	{
+		cof.scrsize[0] = cof.want_sz[0];
+		cof.scrsize[1] = cof.want_sz[1];
+		cof.scr_patched = true;
+	}
+}
+
+void VR_CofScreenEnd( void )
+{
+	if( cof.in_frame && cof.scr_ok && cof.s_scr[0] > 0 )
+	{
+		cof.scrsize[0] = cof.s_scr[0];
+		cof.scrsize[1] = cof.s_scr[1];
+	}
+}
+
 // after every R_RenderScene of a VR frame: the game's screen size is the window's again for everything that is not a 3D picture
 void VR_CofAfterPass( void )
 {
@@ -741,7 +763,17 @@ void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const
 		GL_GetSceneTargetSize( &w, &h );
 
 		if( w > 0 && h > 0 )
+		{
 			COF_FitScreenSize( w, h );
+
+			// not told to the game yet: only the game's transparent pass (where the water effect is) is told, see VR_CofScreenBegin.
+			// Its other code that reads the screen size (the lights, the HUD) goes on seeing the window's
+			cof.want_sz[0] = cof.scrsize[0];
+			cof.want_sz[1] = cof.scrsize[1];
+			cof.want_valid = true;
+			cof.scrsize[0] = cof.s_scr[0];
+			cof.scrsize[1] = cof.s_scr[1];
+		}
 	}
 
 	cof.last_pass_arm = *cof.arm;
@@ -818,6 +850,8 @@ qboolean VR_CofFrameArmed( void ) { return false; }
 void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const float *eyeangles ) { }
 void VR_CofEndFrame( void ) { }
 void VR_CofAfterPass( void ) { }
+void VR_CofScreenBegin( void ) { }
+void VR_CofScreenEnd( void ) { }
 void VR_CofSetHandLight( qboolean valid, qboolean omni, qboolean phone, const float *start, const float *dir, const float *spot ) { }
 
 static void VR_CofStatus_f( void )

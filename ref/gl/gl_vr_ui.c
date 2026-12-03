@@ -21,6 +21,10 @@ so text is steady and reads comfortably without being glued to your face.
 #define GL_COLOR_CLEAR_VALUE	0x0C22
 #endif
 
+#ifndef GL_COLOR_WRITEMASK
+#define GL_COLOR_WRITEMASK	0x0C23
+#endif
+
 #ifndef GL_SCISSOR_BOX
 #define GL_SCISSOR_BOX		0x0C10
 #endif
@@ -47,6 +51,14 @@ static CVAR_DEFINE_AUTO( vr_hud_alpha, "1.0", FCVAR_ARCHIVE, "opacity of the han
 static CVAR_DEFINE_AUTO( vr_ui_pointer, "0.035", 0, "size in meters of the dot that shows where your hand points on the UI, drawn on top of everything (0 = off)" );
 static CVAR_DEFINE_AUTO( vr_ui_height, "-0.12", 0, "vertical offset of the UI panel from eye level, meters (negative = lower)" );
 static CVAR_DEFINE_AUTO( vr_ui_follow, "1", 0, "1 = panel eases over to face you when you look far away from it, 0 = fixed" );
+static CVAR_DEFINE_AUTO( vr_ui_zoom, "1.7", FCVAR_ARCHIVE, "how much the menus that open in the game (inventory, notes, save and load, the computer) are scaled up inside the panel. The panel itself keeps its size: only the part of the window around its middle is shown on it, so the empty black margin is cut away. 1 = off" );
+static CVAR_DEFINE_AUTO( vr_ui_zoom_menu, "1.4", FCVAR_ARCHIVE, "the same for the main menu (the c_game_menu map). 1 = off" );
+static CVAR_DEFINE_AUTO( vr_ui_center_menu, "0.66 0.66", FCVAR_ARCHIVE, "the point of the window the main menu zoom is centred on, as: x y (0 to 1, y from the top). The menu is not in the middle of the window" );
+static CVAR_DEFINE_AUTO( vr_ui_opaque, "1", FCVAR_ARCHIVE, "1 = the menus that open in the game (inventory, notes, computer, save and load) are solid: the world no longer shows through them. The main menu and the pause menu keep their own transparency" );
+static CVAR_DEFINE_AUTO( vr_kbd_float, "1", FCVAR_ARCHIVE, "1 = the keyboard for the computer floats in front of your chest, tilted up toward you, instead of sitting on the panel under the screen. 0 = the SteamVR keyboard as before" );
+static CVAR_DEFINE_AUTO( vr_kbd_dist, "0.32", FCVAR_ARCHIVE, "how far in front of you the floating keyboard is, in meters" );
+static CVAR_DEFINE_AUTO( vr_kbd_drop, "0.50", FCVAR_ARCHIVE, "how far below your head the floating keyboard is, in meters (about chest height)" );
+static CVAR_DEFINE_AUTO( vr_kbd_tilt, "40", FCVAR_ARCHIVE, "how far the floating keyboard is tilted up toward you, in degrees (0 = standing upright, 90 = lying flat)" );
 static CVAR_DEFINE_AUTO( vr_ui_alpha, "1.0", 0, "overall opacity of the UI panel" );
 
 static struct
@@ -64,7 +76,10 @@ static struct
 	qboolean		valid;
 	float			center[3], right[3], normal[3];
 	float			w, h;
-} ui;
+
+	// the part of the window the panel shows (texture coordinates, v from the bottom): scaled up menus show a part of the window
+	float			u0, u1, v0, v1;
+} ui = { 0 };
 
 // the dot that shows where the hand points, a second overlay above the panel
 typedef struct
@@ -112,6 +127,24 @@ void VR_UIInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_height );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_follow );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_alpha );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ui_zoom );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ui_zoom_menu );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ui_center_menu );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ui_opaque );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_float );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_dist );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_drop );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_tilt );
+}
+
+// the panel shows only a part of the window (see vr_ui_zoom): a point on the panel (0 to 1, v from the bottom) is this point of the window
+void VR_UIMapToWindow( float *u, float *v )
+{
+	if( ui.u1 <= ui.u0 || ui.v1 <= ui.v0 )
+		return;
+
+	*u = ui.u0 + *u * ( ui.u1 - ui.u0 );
+	*v = ui.v0 + *v * ( ui.v1 - ui.v0 );
 }
 
 static float VR_WrapPi( float a )
@@ -442,7 +475,7 @@ void VR_UISetPointerLeft( qboolean visible, float u, float v )
 	dots[1].v = v;
 }
 
-// a small round marker: bright centre, dark outline, see-through outside
+// a small round marker: grey centre, dark outline, see-through outside (grey, like the rest of the game)
 static void VR_UIDotTexture( vr_dot_t *dot )
 {
 	byte pix[64 * 64 * 4];
@@ -455,8 +488,8 @@ static void VR_UIDotTexture( vr_dot_t *dot )
 			float dx = x - 31.5f, dy = y - 31.5f, r = sqrt( dx * dx + dy * dy );
 			byte *p = &pix[( y * 64 + x ) * 4];
 
-			if( r < 7.0f ) { p[0] = 60; p[1] = 230; p[2] = 255; p[3] = 255; }
-			else if( r < 11.0f ) { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 230; }
+			if( r < 7.0f ) { p[0] = 175; p[1] = 175; p[2] = 175; p[3] = 255; }
+			else if( r < 11.0f ) { p[0] = 25; p[1] = 25; p[2] = 25; p[3] = 235; }
 			else { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0; }
 		}
 	}
@@ -563,7 +596,7 @@ static void VR_UIKeyboard( void )
 	if( want && !kbd_open && !kbd_blocked )
 	{
 		if( ui.overlay->ShowKeyboardForOverlay( ui.handle, EGamepadTextInputMode_k_EGamepadTextInputModeNormal,
-			EGamepadTextInputLineMode_k_EGamepadTextInputLineModeSingleLine, (char *)"Type here", 64, (char *)"", true, 0 ) == EVROverlayError_VROverlayError_None )
+			EGamepadTextInputLineMode_k_EGamepadTextInputLineModeSingleLine, (char *)"Type here", 64, (char *)"", vr_kbd_float.value ? false : true, 0 ) == EVROverlayError_VROverlayError_None )
 			kbd_open = true;
 		else kbd_blocked = true;	// could not open it, do not try every frame
 	}
@@ -571,6 +604,34 @@ static void VR_UIKeyboard( void )
 	{
 		ui.overlay->HideKeyboard();
 		kbd_open = false;
+	}
+
+	// the keyboard floats in front of your chest, tilted up toward you (the panel is left to the screen of the computer)
+	if( kbd_open && vr_kbd_float.value && ui.have_yaw )
+	{
+		float hm[3][4], sy = sin( ui.panel_yaw ), cy = cos( ui.panel_yaw ), ta = DEG2RAD( vr_kbd_tilt.value );
+		float ca = cos( ta ), sa = sin( ta ), r[3], u[3], n[3];
+		HmdMatrix34_t k;
+		int i;
+
+		VR_GetHeadMatrix( hm );
+
+		r[0] = cy;		r[1] = 0.0f;	r[2] = sy;			// right
+		n[0] = -sy * ca;	n[1] = sa;	n[2] = cy * ca;		// the face of the keyboard: back at you, tilted up
+		u[0] = sa * sy;	u[1] = ca;	u[2] = -sa * cy;		// its up (n x r)
+
+		for( i = 0; i < 3; i++ )
+		{
+			k.m[i][0] = r[i];
+			k.m[i][1] = u[i];
+			k.m[i][2] = n[i];
+		}
+
+		k.m[0][3] = hm[0][3] + sy * vr_kbd_dist.value;
+		k.m[1][3] = hm[1][3] - vr_kbd_drop.value;
+		k.m[2][3] = hm[2][3] - cy * vr_kbd_dist.value;
+
+		ui.overlay->SetKeyboardTransformAbsolute( (ETrackingUniverseOrigin)1, &k );
 	}
 
 	while( ui.overlay->PollNextOverlayEvent( ui.handle, &ev, sizeof( ev )))
@@ -656,6 +717,64 @@ void VR_UIUpdate( void )
 	}
 
 	VR_UIKeyboard();
+
+	// which kind of menu is open decides how the panel is shown
+	{
+		static cvar_t *c_menu, *c_ours, *c_main;
+		qboolean in_menu, ours, mainmenu, opaque;
+
+		if( !c_menu ) c_menu = gEngfuncs.pfnGetCvarPointer( "vr_in_menu" );
+		if( !c_ours ) c_ours = gEngfuncs.pfnGetCvarPointer( "vr_in_ourmenu" );
+		if( !c_main ) c_main = gEngfuncs.pfnGetCvarPointer( "vr_in_mainmenu" );
+
+		in_menu = c_menu && c_menu->value > 0.5f;
+		ours = c_ours && c_ours->value > 0.5f;
+		mainmenu = c_main && c_main->value > 0.5f;
+		opaque = vr_ui_opaque.value && in_menu && !ours && !mainmenu;
+
+		// the part of the window the panel shows: all of it, or the middle of it scaled up
+		ui.u0 = 0.0f; ui.u1 = 1.0f; ui.v0 = 0.0f; ui.v1 = 1.0f;
+
+		if( in_menu && !ours )
+		{
+			float zoom = mainmenu ? vr_ui_zoom_menu.value : vr_ui_zoom.value;
+
+			if( zoom > 1.001f )
+			{
+				float c[2] = { 0.5f, 0.5f }, s = 1.0f / Q_min( zoom, 4.0f ), x0, y0;
+
+				if( mainmenu )
+					VR_ParseFloats( vr_ui_center_menu.string, c, 2 );
+
+				x0 = bound( 0.0f, c[0] - s * 0.5f, 1.0f - s );
+				y0 = bound( 0.0f, c[1] - s * 0.5f, 1.0f - s );	// from the top
+				ui.u0 = x0;
+				ui.u1 = x0 + s;
+				ui.v1 = 1.0f - y0;
+				ui.v0 = 1.0f - ( y0 + s );
+			}
+		}
+
+		// the panel is the window's picture with its transparency. The menus of the game are drawn over a transparent window,
+		// so their see-through parts show the world (the inventory looked like a hologram): make everything of the window opaque
+		// before it is copied. Only the transparency (the alpha channel) is written, the colours are not touched
+		if( opaque )
+		{
+			GLfloat cc[4];
+			GLboolean cm[4], sc = pglIsEnabled( GL_SCISSOR_TEST );
+
+			pglGetFloatv( GL_COLOR_CLEAR_VALUE, cc );
+			pglGetBooleanv( GL_COLOR_WRITEMASK, cm );
+
+			if( sc ) pglDisable( GL_SCISSOR_TEST );
+			pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE );
+			pglClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+			pglClear( GL_COLOR_BUFFER_BIT );
+			pglColorMask( cm[0], cm[1], cm[2], cm[3] );
+			pglClearColor( cc[0], cc[1], cc[2], cc[3] );
+			if( sc ) pglEnable( GL_SCISSOR_TEST );
+		}
+	}
 
 	// copy the transparent-background 2D layer
 	VR_UIEnsureTexture( w, h );
@@ -747,6 +866,16 @@ void VR_UIUpdate( void )
 	ui.overlay->SetOverlayAlpha( ui.handle, cutscene ? 0.0f : vr_ui_alpha.value );
 	ui.overlay->SetOverlayTransformAbsolute( ui.handle, (ETrackingUniverseOrigin)1, &panel );
 	ui.overlay->SetOverlayTexture( ui.handle, &tex );
+
+	{
+		VRTextureBounds_t bounds;
+
+		bounds.uMin = ui.u0;
+		bounds.uMax = ui.u1;
+		bounds.vMin = ui.v0;
+		bounds.vMax = ui.v1;
+		ui.overlay->SetOverlayTextureBounds( ui.handle, &bounds );
+	}
 
 	if( cutscene )
 	{

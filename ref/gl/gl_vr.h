@@ -53,7 +53,9 @@ const char *VR_CurrentWeaponModel( void );
 void VR_CofEndFrame( void );
 void VR_ProbeStage( const char *stage );
 void VR_ProbeFrameEnd( void );
-void VR_CofAfterPass( void );	// after each R_RenderScene: the game's screen size is the window's again
+void VR_CofAfterPass( void );
+void VR_CofScreenBegin( void );	// around pfnDrawTransparentTriangles
+void VR_CofScreenEnd( void );	// after each R_RenderScene: the game's screen size is the window's again
 qboolean VR_GetPassSize( int *width, int *height );
 qboolean VR_BeginEventPose( void );
 qboolean VR_GripDebug( void );
@@ -93,6 +95,7 @@ void VR_UIUpdate( void );
 void VR_UIInitCvars( void );
 void VR_UISetPointer( qboolean visible, float u, float v );
 void VR_UISetPointerLeft( qboolean visible, float u, float v );
+void VR_UIMapToWindow( float *u, float *v );	// a point of the panel -> the same point of the window (the panel may show a scaled up part of it)
 qboolean VR_UIRayHit( const float origin[3], const float dir[3], float *u, float *v, float *dist );
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles );
 

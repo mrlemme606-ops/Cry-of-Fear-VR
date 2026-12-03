@@ -1186,6 +1186,8 @@ static void VR_PublishUI( void )
 
 	if( vr.ui_hit )
 	{
+		// (the panel can show only the middle of the window, scaled up: the cursor is where that point of the window is)
+		VR_UIMapToWindow( &u, &v );
 		gEngfuncs.Cvar_SetValue( "vr_in_ui_x", u );
 		gEngfuncs.Cvar_SetValue( "vr_in_ui_y", 1.0f - v );	// window coordinates start at the top
 	}
@@ -1206,6 +1208,7 @@ static void VR_PublishUI( void )
 
 		if( lhit )
 		{
+			VR_UIMapToWindow( &lu, &lv );
 			gEngfuncs.Cvar_SetValue( "vr_in_ui_lx", lu );
 			gEngfuncs.Cvar_SetValue( "vr_in_ui_ly", 1.0f - lv );
 		}
