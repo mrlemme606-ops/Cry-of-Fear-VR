@@ -222,7 +222,7 @@ static CVAR_DEFINE_AUTO( vr_vm_roll, "0", FCVAR_ARCHIVE, "extra rotation of the 
 static CVAR_DEFINE_AUTO( vr_aim_trace, "1", FCVAR_ARCHIVE, "1 = shots go to the exact point your hand ray hits, 0 = fixed distance (vr_aim_converge)" );
 static CVAR_DEFINE_AUTO( vr_aim_converge, "96", 0, "only used when vr_aim_trace is 0: distance in units where the game's aim meets your hand's pointing direction" );
 static CVAR_DEFINE_AUTO( vr_aim_debug, "0", 0, "print what the aim trace is doing about once a second" );
-static CVAR_DEFINE_AUTO( vr_dual_hide_bones, "^r_", FCVAR_ARCHIVE, "parts of the left weapon of a dual wield attached to bones whose name starts with (^) or contains one of these are not drawn: its right arm, so the left arm is the one that holds it. Separate with +. vr_vm_dump_tex 2 lists the bones" );
+static CVAR_DEFINE_AUTO( vr_dual_hide_bones, "^l_", FCVAR_ARCHIVE, "parts of the left weapon of a dual wield attached to bones whose name starts with (^) or contains one of these are not drawn: its right arm, so the left arm is the one that holds it. Separate with +. vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_vm_hide_bones, "^l_", FCVAR_ARCHIVE, "parts of the weapon model attached to bones whose name starts with (^) or contains one of these are not drawn (the left arm). Separate with +. vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_vm_cap_radius, "0", FCVAR_ARCHIVE, "size of the disc that closes the cut-off arm at the wrist (0 = none)" );
 static CVAR_DEFINE_AUTO( vr_vm_cap_gray, "0.1", FCVAR_ARCHIVE, "brightness of that disc, 0 = black, 1 = white" );

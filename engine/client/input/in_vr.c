@@ -83,6 +83,7 @@ static CVAR_DEFINE_AUTO( vr_in_dual_lmelee, "0", 0, "(internal) the left hand we
 static CVAR_DEFINE_AUTO( vr_key_fist, "mouse2", FCVAR_ARCHIVE, "key pressed for a punch (fists, and the left hand when it throws punches or swings the left weapon)" );
 static CVAR_DEFINE_AUTO( vr_in_menu, "1", 0, "(internal) a menu or the console is open" );
 static CVAR_DEFINE_AUTO( vr_in_ourmenu, "0", 0, "(internal) the mod's own pause menu is open (the panel is not scaled up then)" );
+static CVAR_DEFINE_AUTO( vr_in_console, "0", 0, "(internal) the console is open (the panel is not scaled up then)" );
 static CVAR_DEFINE_AUTO( vr_in_mainmenu, "0", 0, "(internal) the main menu map (c_game_menu) is loaded" );
 static CVAR_DEFINE_AUTO( vr_shake, "0", FCVAR_ARCHIVE, "1 = the game may shake the camera (explosions, hits). Off is much easier on the stomach in VR" );
 static CVAR_DEFINE_AUTO( vr_in_dir_yaw, "0", 0, "(internal) yaw of the direction the right hand points, relative to the body" );
@@ -654,6 +655,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_menu );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );
+	Cvar_RegisterVariable( &vr_in_console );
 	Cvar_RegisterVariable( &vr_in_haptic );
 	Cvar_RegisterVariable( &vr_in_climb );
 	Cvar_RegisterVariable( &vr_in_haptic_len );
@@ -1470,8 +1472,13 @@ void IN_VRMenuFrame( void )
 		if( vr_in_ourmenu.value != ours )
 			Cvar_DirectSetValue( &vr_in_ourmenu, ours );
 
+		float con = ( cls.key_dest == key_console ) ? 1.0f : 0.0f;
+
 		if( vr_in_mainmenu.value != onmain )
 			Cvar_DirectSetValue( &vr_in_mainmenu, onmain );
+
+		if( vr_in_console.value != con )
+			Cvar_DirectSetValue( &vr_in_console, con );
 	}
 
 	IN_VRMoveCursor();
