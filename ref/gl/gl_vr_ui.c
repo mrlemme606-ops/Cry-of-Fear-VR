@@ -21,6 +21,10 @@ so text is steady and reads comfortably without being glued to your face.
 #define GL_COLOR_CLEAR_VALUE	0x0C22
 #endif
 
+#ifndef GL_VIEWPORT
+#define GL_VIEWPORT		0x0BA2
+#endif
+
 #ifndef GL_COLOR_WRITEMASK
 #define GL_COLOR_WRITEMASK	0x0C23
 #endif
@@ -52,7 +56,7 @@ static CVAR_DEFINE_AUTO( vr_ui_pointer, "0.035", 0, "size in meters of the dot t
 static CVAR_DEFINE_AUTO( vr_ui_height, "-0.12", 0, "vertical offset of the UI panel from eye level, meters (negative = lower)" );
 static CVAR_DEFINE_AUTO( vr_ui_follow, "1", 0, "1 = panel eases over to face you when you look far away from it, 0 = fixed" );
 static CVAR_DEFINE_AUTO( vr_ui_zoom, "1.8", FCVAR_ARCHIVE, "the most the menus that open in the game (inventory, notes, save and load, the computer, the padlock) are scaled up inside the panel. The panel itself keeps its size: only the part of the window that has something in it is shown on it, as large as this allows, so the empty black margin is cut away. Each menu is looked at on its own, so a menu that fills the window is not scaled. 1 = off" );
-static CVAR_DEFINE_AUTO( vr_ui_zoom_menu, "1.4", FCVAR_ARCHIVE, "the same for the main menu (the c_game_menu map). 1 = off" );
+static CVAR_DEFINE_AUTO( vr_ui_zoom_menu, "1.0", FCVAR_ARCHIVE, "the same for the main menu (the c_game_menu map). Off by default: its buttons (down to Quit) fill the window, a zoom cuts some of them off. 1 = off" );
 static CVAR_DEFINE_AUTO( vr_ui_center_menu, "0.66 0.66", FCVAR_ARCHIVE, "the point of the window the main menu zoom is centred on, as: x y (0 to 1, y from the top). The menu is not in the middle of the window" );
 static CVAR_DEFINE_AUTO( vr_ui_opaque, "1", FCVAR_ARCHIVE, "1 = the menus that open in the game (inventory, notes, computer, save and load) are solid: the world no longer shows through them. The main menu and the pause menu keep their own transparency" );
 static CVAR_DEFINE_AUTO( vr_kbd_float, "1", FCVAR_ARCHIVE, "1 = the keyboard for the computer floats in front of your chest, tilted up toward you, instead of sitting on the panel under the screen. 0 = the SteamVR keyboard as before" );
