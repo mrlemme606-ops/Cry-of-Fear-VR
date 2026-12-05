@@ -2374,6 +2374,8 @@ static void R_StudioDrawPoints( void )
 		{
 			vec3_t gn, gc;
 			qboolean grip = RI.currententity == tr.viewent && !dualdraw && VR_GripCutPlane( gn, gc );
+			vec3_t dn, dc;
+			qboolean dcut = dualdraw && VR_DualCutPlane( dn, dc );
 
 			for( int i = 0; i < numverts; i++ )
 			{
@@ -2387,6 +2389,17 @@ static void R_StudioDrawPoints( void )
 					VectorSubtract( g_studio.verts[i], gc, d );
 
 					if( DotProduct( d, gn ) < 0.0f )
+						g_studio.vr_hidden[i] = true;
+				}
+
+				// the arm of the left weapon of a dual wield (the bones of its arms start with l_ or r_), cut behind the wrist
+				if( dcut && !g_studio.vr_hidden[i] && pvertbone[i] < nb && ( !Q_strnicmp( vrbones[pvertbone[i]].name, "l_", 2 ) || !Q_strnicmp( vrbones[pvertbone[i]].name, "r_", 2 )))
+				{
+					vec3_t d;
+
+					VectorSubtract( g_studio.verts[i], dc, d );
+
+					if( DotProduct( d, dn ) < 0.0f )
 						g_studio.vr_hidden[i] = true;
 				}
 			}

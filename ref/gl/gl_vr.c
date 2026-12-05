@@ -1822,6 +1822,35 @@ qboolean VR_GripCutPlane( vec3_t n, vec3_t c )
 	return true;
 }
 
+// The plane behind which the arm of the left weapon of a dual wield is cut off (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw), in the
+// space the model's vertices are in while they are worked on (the weapon is drawn scaled around its hand, so the point is mapped back).
+// The arm is cut vertex by vertex with it (gl_studio.c), so it does not depend on which meshes or clip planes the draw goes through
+qboolean VR_DualCutPlane( vec3_t n, vec3_t c )
+{
+	float cp = DEG2RAD( vr_dual_cut_pitch.value ), cy = DEG2RAD( vr_dual_cut_yaw.value ), sc = vr_dual_draw_scale;
+	vec3_t t, pb, w;
+
+	if( !vr.hand[0].valid )
+		return false;
+
+	if( sc < 0.05f )
+		sc = 1.0f;
+
+	VectorScale( vr.hand[0].fwd, cos( cy ), t );
+	VectorMA( t, sin( cy ), vr.hand[0].left, t );
+	VectorScale( t, cos( cp ), n );
+	VectorMA( n, sin( cp ), vr.hand[0].up, n );
+	VectorNormalize( n );
+	VectorMA( vr.hand[0].pos, -vr_dual_cut.value, n, w );
+
+	VR_MeleePushback( 0, pb );
+	VectorAdd( w, pb, w );
+
+	VectorSubtract( w, vr_dual_draw_origin, t );
+	VectorMA( vr_dual_draw_origin, 1.0f / sc, t, c );
+	return true;
+}
+
 void VR_ViewModelClip( qboolean on )
 {
 	GLdouble eq[4];

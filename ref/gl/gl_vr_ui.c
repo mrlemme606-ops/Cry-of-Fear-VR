@@ -56,8 +56,6 @@ static CVAR_DEFINE_AUTO( vr_ui_pointer, "0.035", 0, "size in meters of the dot t
 static CVAR_DEFINE_AUTO( vr_ui_height, "-0.12", 0, "vertical offset of the UI panel from eye level, meters (negative = lower)" );
 static CVAR_DEFINE_AUTO( vr_ui_follow, "1", 0, "1 = panel eases over to face you when you look far away from it, 0 = fixed" );
 static CVAR_DEFINE_AUTO( vr_ui_zoom, "1.8", FCVAR_ARCHIVE, "the most the menus that open in the game (inventory, notes, save and load, the computer, the padlock) are scaled up inside the panel. The panel itself keeps its size: only the part of the window that has something in it is shown on it, as large as this allows, so the empty black margin is cut away. Each menu is looked at on its own, so a menu that fills the window is not scaled. 1 = off" );
-static CVAR_DEFINE_AUTO( vr_ui_zoom_menu, "1.0", FCVAR_ARCHIVE, "the same for the main menu (the c_game_menu map). Off by default: its buttons (down to Quit) fill the window, a zoom cuts some of them off. 1 = off" );
-static CVAR_DEFINE_AUTO( vr_ui_center_menu, "0.66 0.66", FCVAR_ARCHIVE, "the point of the window the main menu zoom is centred on, as: x y (0 to 1, y from the top). The menu is not in the middle of the window" );
 static CVAR_DEFINE_AUTO( vr_ui_opaque, "1", FCVAR_ARCHIVE, "1 = the menus that open in the game (inventory, notes, computer, save and load) are solid: the world no longer shows through them. The main menu and the pause menu keep their own transparency" );
 static CVAR_DEFINE_AUTO( vr_kbd_float, "1", FCVAR_ARCHIVE, "1 = the keyboard for the computer floats in front of your chest, tilted up toward you, instead of sitting on the panel under the screen. 0 = the SteamVR keyboard as before" );
 static CVAR_DEFINE_AUTO( vr_kbd_dist, "0.32", FCVAR_ARCHIVE, "how far in front of you the floating keyboard is, in meters" );
@@ -137,8 +135,6 @@ void VR_UIInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_follow );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_alpha );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_zoom );
-	gEngfuncs.Cvar_RegisterVariable( &vr_ui_zoom_menu );
-	gEngfuncs.Cvar_RegisterVariable( &vr_ui_center_menu );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_opaque );
 	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_float );
 	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_dist );
@@ -698,6 +694,8 @@ on the keyboard come back as overlay events and are handed to the engine in vr_i
 turns them into key presses for the game.
 =================
 */
+static void VR_UIKbdPlace( VROverlayHandle_t h );
+
 // SteamVR shows its keyboard under the overlay it is opened for. For the panel that is under the panel. A small invisible overlay of its
 // own, at the player's chest, is what the keyboard is opened for when it is to float there
 static struct { VROverlayHandle_t handle; qboolean created, failed; } kbdo;
@@ -717,9 +715,55 @@ static qboolean VR_UIKbdCarrier( void )
 	}
 
 	ui.overlay->SetOverlayWidthInMeters( kbdo.handle, 0.12f );
-	ui.overlay->SetOverlayAlpha( kbdo.handle, 0.01f );
+	ui.overlay->SetOverlayAlpha( kbdo.handle, 0.04f );
 	kbdo.created = true;
 	return true;
+}
+
+// the keyboard floats in front of your chest, tilted up toward you (the panel is left to the screen of the computer): its little
+// overlay is put there, the keyboard hangs under it. The overlay has to be in place, with a picture, and shown BEFORE the keyboard is
+// opened for it, or SteamVR puts the keyboard under another overlay (the panel)
+static void VR_UIKbdPlace( VROverlayHandle_t h )
+{
+	float hm[3][4], sy, cy, ta = DEG2RAD( vr_kbd_tilt.value ), ca = cos( ta ), sa = sin( ta ), r[3], u[3], n[3], up = 0.07f;
+	HmdMatrix34_t k;
+	Texture_t kt;
+	int i;
+
+	if( !ui.have_yaw )
+		return;
+
+	sy = sin( ui.panel_yaw );
+	cy = cos( ui.panel_yaw );
+	VR_GetHeadMatrix( hm );
+
+	r[0] = cy;		r[1] = 0.0f;	r[2] = sy;			// right
+	n[0] = -sy * ca;	n[1] = sa;	n[2] = cy * ca;		// the face of the keyboard: back at you, tilted up
+	u[0] = sa * sy;	u[1] = ca;	u[2] = -sa * cy;		// its up (n x r)
+
+	for( i = 0; i < 3; i++ )
+	{
+		k.m[i][0] = r[i];
+		k.m[i][1] = u[i];
+		k.m[i][2] = n[i];
+	}
+
+	// (the keyboard sits under the overlay, so the overlay is a little above where the keyboard is wanted)
+	k.m[0][3] = hm[0][3] + sy * vr_kbd_dist.value + u[0] * up;
+	k.m[1][3] = hm[1][3] - vr_kbd_drop.value + u[1] * up;
+	k.m[2][3] = hm[2][3] - cy * vr_kbd_dist.value + u[2] * up;
+
+	ui.overlay->SetOverlayTransformAbsolute( h, (ETrackingUniverseOrigin)1, &k );
+
+	if( ui.tex )
+	{
+		kt.handle = (void *)(uintptr_t)ui.tex;
+		kt.eType = (ETextureType)1;
+		kt.eColorSpace = (EColorSpace)1;
+		ui.overlay->SetOverlayTexture( h, &kt );
+	}
+
+	ui.overlay->ShowOverlay( h );
 }
 
 static void VR_UIKeyboard( void )
@@ -743,7 +787,18 @@ static void VR_UIKeyboard( void )
 
 	if( want && !kbd_open && !kbd_blocked )
 	{
-		kbd_handle = ( vr_kbd_float.value && VR_UIKbdCarrier( )) ? kbdo.handle : ui.handle;
+		kbd_handle = ui.handle;
+
+		if( vr_kbd_float.value )
+		{
+			if( VR_UIKbdCarrier( ) && ui.have_yaw )
+			{
+				kbd_handle = kbdo.handle;
+				VR_UIKbdPlace( kbd_handle );
+			}
+			else gEngfuncs.Con_Printf( S_ERROR "VR: the floating keyboard could not be set up (overlay %s, panel position %s): it stays under the panel\n",
+				kbdo.failed ? "failed" : "ok", ui.have_yaw ? "known" : "not known yet" );
+		}
 
 		if( ui.overlay->ShowKeyboardForOverlay( kbd_handle, EGamepadTextInputMode_k_EGamepadTextInputModeNormal,
 			EGamepadTextInputLineMode_k_EGamepadTextInputLineModeSingleLine, (char *)"Type here", 64, (char *)"", true, 0 ) == EVROverlayError_VROverlayError_None )
@@ -759,47 +814,8 @@ static void VR_UIKeyboard( void )
 			ui.overlay->HideOverlay( kbdo.handle );
 	}
 
-	// the keyboard floats in front of your chest, tilted up toward you (the panel is left to the screen of the computer): its little
-	// overlay is put there, the keyboard hangs under it
-	if( kbd_open && kbd_handle != ui.handle && ui.have_yaw )
-	{
-		float hm[3][4], sy = sin( ui.panel_yaw ), cy = cos( ui.panel_yaw ), ta = DEG2RAD( vr_kbd_tilt.value );
-		float ca = cos( ta ), sa = sin( ta ), r[3], u[3], n[3], up = 0.07f;
-		HmdMatrix34_t k;
-		int i;
-
-		VR_GetHeadMatrix( hm );
-
-		r[0] = cy;		r[1] = 0.0f;	r[2] = sy;			// right
-		n[0] = -sy * ca;	n[1] = sa;	n[2] = cy * ca;		// the face of the keyboard: back at you, tilted up
-		u[0] = sa * sy;	u[1] = ca;	u[2] = -sa * cy;		// its up (n x r)
-
-		for( i = 0; i < 3; i++ )
-		{
-			k.m[i][0] = r[i];
-			k.m[i][1] = u[i];
-			k.m[i][2] = n[i];
-		}
-
-		// (the keyboard sits under the overlay, so the overlay is a little above where the keyboard is wanted)
-		k.m[0][3] = hm[0][3] + sy * vr_kbd_dist.value + u[0] * up;
-		k.m[1][3] = hm[1][3] - vr_kbd_drop.value + u[1] * up;
-		k.m[2][3] = hm[2][3] - cy * vr_kbd_dist.value + u[2] * up;
-
-		ui.overlay->SetOverlayTransformAbsolute( kbd_handle, (ETrackingUniverseOrigin)1, &k );
-
-		if( ui.tex )
-		{
-			Texture_t kt;
-
-			kt.handle = (void *)(uintptr_t)ui.tex;
-			kt.eType = (ETextureType)1;
-			kt.eColorSpace = (EColorSpace)1;
-			ui.overlay->SetOverlayTexture( kbd_handle, &kt );
-		}
-
-		ui.overlay->ShowOverlay( kbd_handle );
-	}
+	if( kbd_open && kbd_handle != ui.handle )
+		VR_UIKbdPlace( kbd_handle );
 
 	while( ui.overlay->PollNextOverlayEvent( kbd_open ? kbd_handle : ui.handle, &ev, sizeof( ev )))
 	{
@@ -900,32 +916,14 @@ void VR_UIUpdate( void )
 		ours = c_ours && c_ours->value > 0.5f;
 		mainmenu = c_main && c_main->value > 0.5f;
 		console = c_con && c_con->value > 0.5f;
-		active = in_menu && !ours && !console;
-		opaque = vr_ui_opaque.value && active && !mainmenu;
+		// (the main menu is shown as it is: all of the window, its own transparency)
+		active = in_menu && !ours && !console && !mainmenu;
+		opaque = vr_ui_opaque.value && active;
 
 		if( !active )
 		{
 			ui.found = false;
-			ui.scan_wait = 0;
-		}
-		else if( mainmenu )
-		{
-			// the main menu: its text is not in the middle of the window, so it is shown around a point of the window (a fixed one)
-			float zoom = vr_ui_zoom_menu.value, c[2] = { 0.66f, 0.66f }, sz;
-
-			if( zoom > 1.001f )
-			{
-				float x0, y0;
-
-				VR_ParseFloats( vr_ui_center_menu.string, c, 2 );
-				sz = 1.0f / Q_min( zoom, 4.0f );
-				x0 = bound( 0.0f, c[0] - sz * 0.5f, 1.0f - sz );
-				y0 = bound( 0.0f, c[1] - sz * 0.5f, 1.0f - sz );	// from the top
-				want[0] = x0;
-				want[1] = x0 + sz;
-				want[2] = y0;
-				want[3] = y0 + sz;
-			}
+			ui.scan_wait = 5;	// (the first picture of the next menu is looked at at once)
 		}
 		else if( vr_ui_zoom.value > 1.001f )
 		{
@@ -954,17 +952,11 @@ void VR_UIUpdate( void )
 			}
 		}
 
-		// (when the part to show changes, it glides there; when no menu is open it is the whole window at once)
-		if( !active || ui.u1 <= ui.u0 )
+		// the part to show is the wanted part, at once (the menu opens in its scaled up state). A tiny change of what was found is
+		// ignored, it would only make the picture shimmer
+		if( !active || ui.u1 <= ui.u0 || fabs( want[0] - ui.u0 ) + fabs( want[1] - ui.u1 ) + fabs( want[2] - ui.v0 ) + fabs( want[3] - ui.v1 ) > 0.03f )
 		{
 			ui.u0 = want[0]; ui.u1 = want[1]; ui.v0 = want[2]; ui.v1 = want[3];
-		}
-		else
-		{
-			ui.u0 += ( want[0] - ui.u0 ) * 0.3f;
-			ui.u1 += ( want[1] - ui.u1 ) * 0.3f;
-			ui.v0 += ( want[2] - ui.v0 ) * 0.3f;
-			ui.v1 += ( want[3] - ui.v1 ) * 0.3f;
 		}
 
 		// The menus of the game are drawn over a transparent window, so their see-through parts (the slots of the inventory) show the
