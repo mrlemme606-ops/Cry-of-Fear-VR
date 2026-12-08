@@ -150,6 +150,8 @@ static qboolean r_dual_hooked;	// the model being drawn is the left weapon of a 
 static qboolean r_dual_on;	// the left weapon of a dual wield is being drawn: it is placed at the left hand
 static char r_dual_name[64];
 static int r_dual_points;	// meshes of the left weapon that went through the engine's drawing (debug)
+static int r_dual_all;		// every mesh drawn while the left weapon is being drawn, whatever it was taken for (debug)
+static qboolean r_dual_self;	// this renderer is drawing the left weapon of a dual wield itself (R_StudioDrawDualEntity)
 
 // the same model, however its path is written (the game's name and the engine's can differ in the slashes or the folder)
 static qboolean R_StudioSameModelName( const char *a, const char *b )
@@ -190,6 +192,12 @@ static qboolean R_StudioIsDualDraw( void )
 {
 	if( !r_dual_on || !m_pStudioHeader )
 		return false;
+
+	r_dual_all++;
+
+	// this renderer is drawing the left weapon itself: everything drawn now is it
+	if( r_dual_self )
+		return true;
 
 	if( r_dual_hdr && m_pStudioHeader == r_dual_hdr )
 		return true;
@@ -4069,6 +4077,14 @@ void R_StudioSetDualPose( qboolean on, const char *model, const float *origin, c
 	r_dual_angles[2] = vang[2];
 }
 
+int R_StudioDualAll( void )
+{
+	int n = r_dual_all;
+
+	r_dual_all = 0;
+	return n;
+}
+
 int R_StudioDualPoints( void )
 {
 	int n = r_dual_points;
@@ -4460,6 +4476,61 @@ static void R_VRDrawLeftHand( void )
 	RI.currententity = saved_ent;
 	RI.currentmodel = saved_model;
 	tr.blend = saved_blend;
+}
+
+/*
+=================
+R_StudioDrawDualEntity
+
+The left weapon of a dual wield, drawn by THIS renderer from the game's own entity for it, instead of by the game's renderer
+(which the cut of the arm, the hiding of the sleeve and the bones could not reach). The entity's pose has been written
+and R_StudioSetDualPose( true ) is on: the pose, the held idle, the hidden bones and the wrist cut all happen in the
+same code that draws the right hand's weapon.
+=================
+*/
+qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname )
+{
+	cl_entity_t *saved_ent = RI.currententity;
+	model_t *saved_model = RI.currentmodel, *dm;
+	float saved_blend = tr.blend;
+	qboolean saved_flip = tr.fFlipViewModel;
+	int saved_mode, saved_amt;
+
+	if( !e || !modelname || !modelname[0] || !r_dual_on )
+		return false;
+
+	dm = gEngfuncs.Mod_ForName( modelname, false, true );
+
+	if( !dm || dm->type != mod_studio || !gEngfuncs.Mod_Extradata( mod_studio, dm ))
+		return false;
+
+	saved_mode = e->curstate.rendermode;
+	saved_amt = e->curstate.renderamt;
+
+	e->model = dm;
+	e->curstate.rendermode = kRenderNormal;
+	e->curstate.renderamt = 255;
+
+	RI.currententity = e;
+	RI.currentmodel = dm;
+	tr.blend = 1.0f;
+	tr.fFlipViewModel = false;
+
+	r_dual_self = true;
+	R_StudioSetupTimings();
+	R_StudioDrawModelInternal( e, STUDIO_RENDER );
+	r_dual_self = false;
+
+	e->curstate.rendermode = saved_mode;
+	e->curstate.renderamt = saved_amt;
+
+	pglDisable( GL_CLIP_PLANE0 );
+
+	RI.currententity = saved_ent;
+	RI.currentmodel = saved_model;
+	tr.blend = saved_blend;
+	tr.fFlipViewModel = saved_flip;
+	return true;
 }
 
 /*

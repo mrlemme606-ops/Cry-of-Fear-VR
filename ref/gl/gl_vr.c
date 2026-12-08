@@ -275,6 +275,8 @@ static CVAR_DEFINE_AUTO( vr_dual_debug, "0", 0, "1 = print once a second whether
 static CVAR_DEFINE_AUTO( vr_dual_cut, "5", FCVAR_ARCHIVE, "where the arm of the left hand weapon is cut off, in units behind the hand (saved with vr_weapon_save_left)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_nightstick, "16", FCVAR_ARCHIVE, "arm cut of a nightstick in the left hand, units behind the hand (the stick reaches far behind the grip). Tune live with vr_dual_cut, then vr_weapon_save_left" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_pitch, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: pitch degrees (saved with vr_weapon_save_left)" );
+static CVAR_DEFINE_AUTO( vr_dual_self, "1", FCVAR_ARCHIVE, "1 = the left weapon of a dual wield is drawn by this renderer (so its arm can be cut at the wrist, its sleeve hidden and its bones hidden: the same code that draws the right hand). 0 = the game draws it itself, with a clip plane (vr_dual_plane) as the only way to cut the arm" );
+static CVAR_DEFINE_AUTO( vr_dual_plane, "1", FCVAR_ARCHIVE, "only when vr_dual_self is 0: cut the arm of the left weapon with a clip plane around the whole draw (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw)" );
 static CVAR_DEFINE_AUTO( vr_dual_wrist, "0", FCVAR_ARCHIVE, "the arm of the left weapon of a dual wield is cut at the WRIST of its model (everything of the arm before the hand, and the whole sleeve, is not drawn): how many units of the forearm stay in front of the cut. 0 = cut right at the hand. -1 = off, the arm is cut by the plane of vr_dual_cut, vr_dual_cut_pitch and vr_dual_cut_yaw instead (the sleeve is hidden either way)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_yaw, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: yaw degrees (saved with vr_weapon_save_left)" );
 static CVAR_DEFINE_AUTO( vr_ui_key, "1", FCVAR_ARCHIVE, "the window is the floating UI. If something of the game covers all of it with opaque black (it did while dual wielding), black counts as see-through. 0 = never, 1 = only when the window is covered, 2 = always" );
@@ -506,6 +508,8 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cut_nightstick );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cut_yaw );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_wrist );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_self );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_plane );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_anim_play );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_anim_hold );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_debug );
@@ -3164,7 +3168,7 @@ void VR_DrawDualWeapon( void )
 	char model[64];
 	vec3_t origin;
 	float vang[3], scale;
-	qboolean wrote;
+	qboolean drew_self = false, wrote;
 
 	static qboolean was_active;
 	static double reload_at;
@@ -3219,10 +3223,22 @@ void VR_DrawDualWeapon( void )
 
 	// the arm and sleeve behind the wrist are cut off with a clip plane around the whole weapon (the game draws this weapon
 	// itself, so the mesh by mesh cut of the right hand cannot be used). vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw
-	VR_ViewModelClip( vr_dual_clip_all.value != 0.0f );
 	VR_NoteLeftDraw( 3 );
-	wrote = VR_CofDrawDual( origin, vang );
-	VR_ViewModelClip( false );
+
+	// drawn by our own renderer: the arm is cut by its bones at the wrist (gl_studio.c). Otherwise (or if that is not possible) the
+	// game draws it, and the arm is cut by a clip plane around the whole draw
+	if( vr_dual_self.value != 0.0f )
+	{
+		wrote = VR_CofDrawDualSelf( origin, vang, model );
+		drew_self = wrote;
+	}
+
+	if( !drew_self )
+	{
+		VR_ViewModelClip( vr_dual_plane.value != 0.0f || vr_dual_clip_all.value != 0.0f );
+		wrote = VR_CofDrawDual( origin, vang );
+		VR_ViewModelClip( false );
+	}
 
 	R_StudioSetDualPose( false, model, origin, vang );
 	R_StudioForceBuiltin( false );
@@ -3241,16 +3257,17 @@ void VR_DrawDualWeapon( void )
 	if( vr_dual_debug.value )
 	{
 		static double next;
-		static int hits, points;
+		static int hits, points, all;
 
 		hits += R_StudioDualHits();
 		points += R_StudioDualPoints();
+		all += R_StudioDualAll();
 
 		if( ( gp_cl ? gp_cl->time : 0.0 ) >= next )
 		{
-			gEngfuncs.Con_Printf( "VR dual: model %s, hand origin %.0f %.0f %.0f, angles %.0f %.0f %.0f, entity pose %s, studio hook %d, meshes through the engine %d\n",
-				model, origin[0], origin[1], origin[2], vang[0], vang[1], vang[2], wrote ? "written" : "NOT written (address check failed)", hits, points );
-			hits = points = 0;
+			gEngfuncs.Con_Printf( "VR dual: model %s, hand origin %.0f %.0f %.0f, angles %.0f %.0f %.0f, entity pose %s, drawn by %s, studio hook %d, meshes drawn %d, of them taken for the left weapon %d\n",
+				model, origin[0], origin[1], origin[2], vang[0], vang[1], vang[2], wrote ? "written" : "NOT written (address check failed)", drew_self ? "this renderer" : "the game", hits, all, points );
+			hits = points = all = 0;
 			next = ( gp_cl ? gp_cl->time : 0.0 ) + 1.0;
 		}
 	}

@@ -68,7 +68,7 @@ static const vr_rl_def_t rl_defs[] =
 	{ "v_sledgehammer", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	{ "v_camera", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	{ "v_famas", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, true, false },
-	{ "v_booklaser", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, true, false },
+	{ "v_booklazer", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, true, false },
 	{ "v_axe", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 };
 
@@ -768,6 +768,30 @@ static void RL_Eject( qboolean empty_now, rl_state_t next )
 	RL_SetState( next );
 }
 
+// the grip point of the gun in the world, from the pose the weapon is drawn at right now (the pose stored while it was drawn is up to a
+// frame old, and the world moves under it while the player walks)
+static void RL_GripPoint( vec3_t out )
+{
+	vec3_t org, ang, a, fwd, right, up;
+
+	if( VR_GetViewModelPose( org, ang ))
+	{
+		a[PITCH] = -ang[PITCH];
+		a[YAW] = ang[YAW];
+		a[ROLL] = ang[ROLL];
+		AngleVectors( a, fwd, right, up );
+
+		VectorMA( org, vr_rl_grip_x.value, fwd, out );
+		VectorMA( out, -vr_rl_grip_y.value, right, out );
+		VectorMA( out, vr_rl_grip_z.value, up, out );
+		return;
+	}
+
+	VectorMA( rl.gun_org, vr_rl_grip_x.value, rl.gun_fwd, out );
+	VectorMA( out, vr_rl_grip_y.value, rl.gun_left, out );
+	VectorMA( out, vr_rl_grip_z.value, rl.gun_up, out );
+}
+
 void VR_ReloadTick( void )
 {
 	static cvar_t *cv_buttons, *cv_menu;
@@ -837,9 +861,7 @@ void VR_ReloadTick( void )
 	empty_now = RL_LabelHas( rl.obs, "noshot" ) || RL_LabelHas( rl.obs, "empty" ) || RL_LabelHas( rl.obs, "dry" ) || RL_LabelHas( rl.obs, "nomag" );
 
 	// two hands on the gun
-	VectorMA( rl.gun_org, vr_rl_grip_x.value, rl.gun_fwd, grip_pt );
-	VectorMA( grip_pt, vr_rl_grip_y.value, rl.gun_left, grip_pt );
-	VectorMA( grip_pt, vr_rl_grip_z.value, rl.gun_up, grip_pt );
+	RL_GripPoint( grip_pt );
 	VectorCopy( grip_pt, rl_grip_center );
 	rl_grip_valid = true;
 	rl_grip_inside = RL_Dist( lpos, grip_pt ) < vr_rl_grip_radius.value;
@@ -1189,9 +1211,13 @@ void VR_DrawGripSphere( void )
 {
 	int axis, i;
 	float r = vr_rl_grip_radius.value;
+	vec3_t center;
 
 	if( !VR_GripDebug())
 		return;
+
+	// where the sphere is NOW (see RL_GripPoint)
+	RL_GripPoint( center );
 
 	pglLineWidth( 2.0f );
 	pglColor4f( rl_grip_inside ? 0.2f : 1.0f, 1.0f, 0.1f, 1.0f );
@@ -1205,7 +1231,7 @@ void VR_DrawGripSphere( void )
 			float a = i * ( M_PI_F * 2.0f / 32.0f ), c = cos( a ) * r, s = sin( a ) * r;
 			vec3_t p;
 
-			VectorCopy( rl_grip_center, p );
+			VectorCopy( center, p );
 			p[axis] += c;
 			p[( axis + 1 ) % 3] += s;
 			pglVertex3fv( p );

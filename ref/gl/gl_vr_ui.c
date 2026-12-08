@@ -182,44 +182,84 @@ void VR_UIMapToWindow( float *u, float *v )
 
 static void VR_ParseFloats( const char *str, float *out, int count );
 
-// Look at the window (what the menu has drawn) and write down the box that has something in it. What does not count:
-//  - a flat colour over everything (a fade of the screen): the colour of the top edge of the window is the background,
-//  - the strips at the bottom where the health and ammo of the HUD live (they come and go while a menu is open, and made the
-//    menu zoom late, once they had faded away),
-//  - a small square around where the hands point (the game's own mouse cursor).
-static void VR_UIScanContent( int w, int h )
+#define SCAN_LEVEL	4	// the window is looked at in blocks of 16 x 16 pixels
+#define SCAN_MAX	128
+
+static GLuint scan_tex;
+static int scan_tw, scan_th;
+
+// The window, shrunk to blocks of 16 x 16 pixels (the average colour of each block). The graphics card makes the smaller picture
+// itself (a mip map of a copy of the window), so only a few kilobytes come back instead of the whole window every time. Rows count
+// from the bottom. Returns the number of blocks across and down
+static qboolean VR_UIGrabBlocks( int w, int h, byte *out, int *bw, int *bh )
 {
-	static byte *buf;
-	static int buf_size;
-	int x, y, size = w * h * 4, minx = w, maxx = -1, miny = h, maxy = -1, bg[3] = { 0, 0, 0 };
-	int hx0[2] = { 0, 0 }, hx1[2] = { 0, 0 }, hy1 = 0, cur[2][4], i;
-	float band[2] = { 0.0f, 0.14f }, xs[2][2] = { { 0.0f, 0.18f }, { 0.86f, 1.0f } };
-	static cvar_t *cx, *cy, *clx, *cly, *kbshow;
+	int cw = w >> SCAN_LEVEL, ch = h >> SCAN_LEVEL;
 
-	if( w <= 0 || h <= 0 )
-		return;
+	if( cw < 8 || ch < 8 || cw > SCAN_MAX || ch > SCAN_MAX )
+		return false;
 
-	if( size != buf_size )
+	if( !scan_tex || scan_tw != w || scan_th != h )
 	{
-		if( buf ) Mem_Free( buf );
-		buf = Mem_Malloc( r_temppool, size );
-		buf_size = size;
+		if( scan_tex )
+			pglDeleteTextures( 1, &scan_tex );
+
+		pglGenTextures( 1, &scan_tex );
+		pglBindTexture( GL_TEXTURE_2D, scan_tex );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_GENERATE_MIPMAP_SGIS, GL_TRUE );
+		pglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+		scan_tw = w;
+		scan_th = h;
 	}
 
-	if( !buf )
-		return;
-
+	pglBindTexture( GL_TEXTURE_2D, scan_tex );
+	pglCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h );
 	pglPixelStorei( GL_PACK_ALIGNMENT, 1 );
-	pglReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf );
+	memset( out, 0, (size_t)cw * ch * 4 );
+	pglGetTexImage( GL_TEXTURE_2D, SCAN_LEVEL, GL_RGBA, GL_UNSIGNED_BYTE, out );
+	glState.currentTextures[glState.activeTMU] = -1;
+	glState.currentTexturesIndex[glState.activeTMU] = -1;
+
+	*bw = cw;
+	*bh = ch;
+	return true;
+}
+
+// Look at the window (what the menu has drawn) and write down the box of the menu in it. What does not count:
+//  - a flat colour over everything (a fade of the screen): the colour of the top edge of the window is the background,
+//  - the strips at the bottom where the health and ammo of the HUD live (they come and go while a menu is open),
+//  - small things away from the menu itself: a line of subtitles under a note, a stray bit of the HUD. The menu is the biggest
+//    group of blocks that touch each other; other groups count only if they are big enough to be part of the menu.
+// (The game's mouse cursor is NOT left out: where the hands point must never change what is found, or the picture would move
+// under the hand that points at it)
+static void VR_UIScanContent( int w, int h )
+{
+	static byte grid[SCAN_MAX * SCAN_MAX * 4];
+	static byte on[SCAN_MAX * SCAN_MAX], lab[SCAN_MAX * SCAN_MAX];
+	static short stack[SCAN_MAX * SCAN_MAX];
+	int cw, ch, x, y, i, n, bg[3] = { 0, 0, 0 };
+	int hy1, hx0[2], hx1[2];
+	float band[2] = { 0.0f, 0.14f }, xs[2][2] = { { 0.0f, 0.18f }, { 0.86f, 1.0f } };
+	int comp_n = 0, best = -1;
+	struct { int mass, x0, x1, y0, y1; } comp[64];
+
+	if( w <= 0 || h <= 0 || !VR_UIGrabBlocks( w, h, grid, &cw, &ch ))
+	{
+		ui.found = false;
+		return;
+	}
 
 	// the background: the top edge of the window, when it is one flat colour
 	{
-		const byte *p0 = buf + (size_t)( h - 3 ) * w * 4 + 8 * 4, *p1 = buf + (size_t)( h - 3 ) * w * 4 + ( w / 2 ) * 4, *p2 = buf + (size_t)( h - 3 ) * w * 4 + ( w - 9 ) * 4;
+		const byte *p0 = grid + ((size_t)( ch - 1 ) * cw + 1 ) * 4, *p1 = grid + ((size_t)( ch - 1 ) * cw + cw / 2 ) * 4, *p2 = grid + ((size_t)( ch - 1 ) * cw + cw - 2 ) * 4;
 		qboolean flat = true;
 
 		for( i = 0; i < 3; i++ )
 		{
-			if( abs( (int)p0[i] - (int)p1[i] ) > 6 || abs( (int)p0[i] - (int)p2[i] ) > 6 )
+			if( abs( (int)p0[i] - (int)p1[i] ) > 4 || abs( (int)p0[i] - (int)p2[i] ) > 4 )
 				flat = false;
 		}
 
@@ -233,67 +273,111 @@ static void VR_UIScanContent( int w, int h )
 	VR_ParseFloats( vr_hud_band.string, band, 2 );
 	VR_ParseFloats( vr_hud_x1.string, xs[0], 2 );
 	VR_ParseFloats( vr_hud_x2.string, xs[1], 2 );
-	hy1 = (int)( bound( 0.0f, band[1], 1.0f ) * h );
+	hy1 = (int)ceil( bound( 0.0f, band[1], 1.0f ) * ch );
 
 	for( i = 0; i < 2; i++ )
 	{
-		hx0[i] = (int)( bound( 0.0f, xs[i][0], 1.0f ) * w );
-		hx1[i] = (int)( bound( 0.0f, xs[i][1], 1.0f ) * w );
+		hx0[i] = (int)( bound( 0.0f, xs[i][0], 1.0f ) * cw );
+		hx1[i] = (int)ceil( bound( 0.0f, xs[i][1], 1.0f ) * cw );
 	}
 
-	if( !cx ) cx = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_x" );
-	if( !cy ) cy = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_y" );
-	if( !clx ) clx = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_lx" );
-	if( !cly ) cly = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_ly" );
-	if( !kbshow ) kbshow = gEngfuncs.pfnGetCvarPointer( "vr_in_kb_show" );
-
-	// (the cursor squares: x0, y0 from the bottom, x1, y1)
-	for( i = 0; i < 2; i++ )
+	// the blocks that have something in them (an average over 16 x 16 pixels, so a low bar)
+	for( y = 0; y < ch; y++ )
 	{
-		float fx = i ? ( clx ? clx->value : -1.0f ) : ( cx ? cx->value : -1.0f ), fy = i ? ( cly ? cly->value : -1.0f ) : ( cy ? cy->value : -1.0f );
-		int px = (int)( fx * w ), py = (int)(( 1.0f - fy ) * h ), r = w / 22;
-
-		cur[i][0] = px - r; cur[i][1] = py - r; cur[i][2] = px + r; cur[i][3] = py + r;
-	}
-
-	for( y = 0; y < h; y += 4 )
-	{
-		const byte *row = buf + (size_t)y * w * 4;
-
-		for( x = 0; x < w; x += 4 )
+		for( x = 0; x < cw; x++ )
 		{
-			const byte *p = row + x * 4;
+			const byte *p = grid + ((size_t)y * cw + x ) * 4;
 			int d = Q_max( abs( (int)p[0] - bg[0] ), Q_max( abs( (int)p[1] - bg[1] ), abs( (int)p[2] - bg[2] )));
 
-			if( d <= 28 )
-				continue;
+			on[y * cw + x] = ( d > 10 ) ? 1 : 0;
 
 			if( y < hy1 && (( x >= hx0[0] && x < hx1[0] ) || ( x >= hx0[1] && x < hx1[1] )))
-				continue;
-
-			if(( x >= cur[0][0] && x < cur[0][2] && y >= cur[0][1] && y < cur[0][3] ) || ( x >= cur[1][0] && x < cur[1][2] && y >= cur[1][1] && y < cur[1][3] ))
-				continue;
-
-			if( x < minx ) minx = x;
-			if( x > maxx ) maxx = x;
-			if( y < miny ) miny = y;	// (rows come from the bottom)
-			if( y > maxy ) maxy = y;
+				on[y * cw + x] = 0;
 		}
 	}
 
-	(void)kbshow;
+	// groups of blocks that are within two blocks of each other
+	memset( lab, 0, (size_t)cw * ch );
 
-	if( maxx < 0 || maxy < 0 )
+	for( y = 0; y < ch; y++ )
+	{
+		for( x = 0; x < cw; x++ )
+		{
+			int sp = 0, mass = 0, cx0 = x, cx1 = x, cy0 = y, cy1 = y;
+
+			if( !on[y * cw + x] || lab[y * cw + x] )
+				continue;
+
+			if( comp_n >= 64 )
+				continue;
+
+			lab[y * cw + x] = 1;
+			stack[sp++] = y * cw + x;
+
+			while( sp > 0 )
+			{
+				int cur = stack[--sp], cx = cur % cw, cy = cur / cw, dx, dy;
+
+				mass++;
+				cx0 = Q_min( cx0, cx ); cx1 = Q_max( cx1, cx );
+				cy0 = Q_min( cy0, cy ); cy1 = Q_max( cy1, cy );
+
+				for( dy = -2; dy <= 2; dy++ )
+				{
+					for( dx = -2; dx <= 2; dx++ )
+					{
+						int nx = cx + dx, ny = cy + dy;
+
+						if( nx < 0 || ny < 0 || nx >= cw || ny >= ch || !on[ny * cw + nx] || lab[ny * cw + nx] )
+							continue;
+
+						lab[ny * cw + nx] = 1;
+						stack[sp++] = ny * cw + nx;
+					}
+				}
+			}
+
+			comp[comp_n].mass = mass;
+			comp[comp_n].x0 = cx0; comp[comp_n].x1 = cx1;
+			comp[comp_n].y0 = cy0; comp[comp_n].y1 = cy1;
+
+			if( best < 0 || mass > comp[best].mass )
+				best = comp_n;
+
+			comp_n++;
+		}
+	}
+
+	if( best < 0 )
 	{
 		ui.found = false;
 		return;
 	}
 
-	ui.box[0] = (float)minx / w;
-	ui.box[1] = (float)( maxx + 4 ) / w;
-	ui.box[2] = 1.0f - (float)( maxy + 4 ) / h;	// from the top
-	ui.box[3] = 1.0f - (float)miny / h;
-	ui.found = true;
+	{
+		int x0 = comp[best].x0, x1 = comp[best].x1, y0 = comp[best].y0, y1 = comp[best].y1;
+
+		for( n = 0; n < comp_n; n++ )
+		{
+			// a line of text (one or two blocks high) or a speck next to a real menu is not part of it
+			qboolean line = ( comp[n].y1 - comp[n].y0 ) <= 1;
+
+			if( n == best )
+				continue;
+
+			if( comp[n].mass < 12 || comp[n].mass * 16 < comp[best].mass || ( line && comp[n].mass * 6 < comp[best].mass ))
+				continue;
+
+			x0 = Q_min( x0, comp[n].x0 ); x1 = Q_max( x1, comp[n].x1 );
+			y0 = Q_min( y0, comp[n].y0 ); y1 = Q_max( y1, comp[n].y1 );
+		}
+
+		ui.box[0] = (float)x0 / cw;
+		ui.box[1] = (float)( x1 + 1 ) / cw;
+		ui.box[2] = 1.0f - (float)( y1 + 1 ) / ch;	// from the top
+		ui.box[3] = 1.0f - (float)y0 / ch;
+		ui.found = true;
+	}
 }
 
 // Alpha of everything that is not completely transparent becomes 1 (see the call)
@@ -415,14 +499,14 @@ static void VR_ParseFloats( const char *str, float *out, int count )
 
 	for( i = 0; i < count; i++ )
 	{
-		while( *str == ' ' || *str == '\t' ) str++;
+		while( *str == ' ' || *str == '	' ) str++;
 
 		if( !*str )
 			break;
 
 		out[i] = Q_atof( str );
 
-		while( *str && *str != ' ' && *str != '\t' ) str++;
+		while( *str && *str != ' ' && *str != '	' ) str++;
 	}
 }
 
@@ -1241,7 +1325,7 @@ void VR_UIUpdate( void )
 			ui.active_frames++;
 			ui.scan_wait++;
 
-			if( ui.first || ui.active_frames < 30 || ui.scan_wait >= 3 )
+			if( ui.first || ui.active_frames < 16 || ui.scan_wait >= 2 )
 			{
 				ui.scan_wait = 0;
 				VR_UIScanContent( w, h );
@@ -1251,7 +1335,7 @@ void VR_UIUpdate( void )
 			{
 				float zmax = bound( 1.0f, Q_max( vr_ui_zoom.value, vr_ui_zoom_max.value ), 6.0f );
 				float bw = ui.box[1] - ui.box[0], bh = ui.box[3] - ui.box[2];
-				float sz = Q_max( Q_max( bw, bh ) * 1.08f, 1.0f / zmax );
+				float sz = Q_max(( Q_max( bw, bh ) + 0.05f ) * 1.04f, 1.0f / zmax );
 				float cx = ( ui.box[0] + ui.box[1] ) * 0.5f, cy = ( ui.box[2] + ui.box[3] ) * 0.5f, x0, y0;
 
 				sz = bound( 0.15f, sz, 1.0f );
@@ -1269,29 +1353,20 @@ void VR_UIUpdate( void )
 			}
 		}
 
-		// The part to show: at once when the menu has just opened (it opens in its scaled up state, nothing glides). Later changes
-		// of what the menu shows (another screen of the inventory) glide over a tenth of a second instead of popping, and a tiny
-		// change is ignored, it would only make the picture shimmer
+		// The part to show. When the menu has just opened it is taken at once. After that the picture stands still: it only changes when
+		// the menu really shows something else (another screen of the inventory: a big change, taken at once, no gliding) or when
+		// something of the menu would fall outside of what is shown. Small changes (a button lighting up under the hand, a fading
+		// edge) are ignored: the hand points at the picture, so a picture that moves under it moves what it points at
 		{
-			double now = gp_host ? gp_host->realtime : 0.0;
-			float k = ( now > ui.last_time && now - ui.last_time < 0.5 ) ? 1.0f - exp( -(float)( now - ui.last_time ) / 0.09f ) : 1.0f;
-			float delta = fabs( want[0] - ui.u0 ) + fabs( want[1] - ui.u1 ) + fabs( want[2] - ui.v0 ) + fabs( want[3] - ui.v1 );
+			float dmax = Q_max( Q_max( fabs( want[0] - ui.u0 ), fabs( want[1] - ui.u1 )), Q_max( fabs( want[2] - ui.v0 ), fabs( want[3] - ui.v1 )));
+			qboolean outside = want[0] < ui.u0 - 0.03f || want[1] > ui.u1 + 0.03f || want[2] < ui.v0 - 0.03f || want[3] > ui.v1 + 0.03f;
 
-			ui.last_time = now;
-
-			if( !active || ui.u1 <= ui.u0 || ui.v1 <= ui.v0 || ( ui.first && ui.found ))
+			if( !active || ui.u1 <= ui.u0 || ui.v1 <= ui.v0 || ( ui.first && ui.found ) || dmax > 0.12f || ( outside && dmax > 0.03f ))
 			{
 				ui.u0 = want[0]; ui.u1 = want[1]; ui.v0 = want[2]; ui.v1 = want[3];
 
 				if( ui.found )
 					ui.first = false;
-			}
-			else if( delta > 0.008f )
-			{
-				ui.u0 += ( want[0] - ui.u0 ) * k;
-				ui.u1 += ( want[1] - ui.u1 ) * k;
-				ui.v0 += ( want[2] - ui.v0 ) * k;
-				ui.v1 += ( want[3] - ui.v1 ) * k;
 			}
 		}
 

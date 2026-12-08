@@ -1299,6 +1299,43 @@ static void COF_FreezeDualAnim( cl_entity_t *e )
 // draw that weapon at the left hand. In this mode the game does NOT use the view origin and angles for it: the weapon is a
 // whole entity inside client.dll, and its position comes from the game's own view calculation, once per frame. So the
 // entity's origin and angles are written here, right before it is drawn, and put back afterwards
+// The left weapon of a dual wield drawn by our own studio renderer (R_StudioDrawDualEntity) from the game's entity for it, with the
+// game's own drawing of it left out. The entity's pose is written for the length of the draw and put back after
+qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, const char *modelname )
+{
+	qboolean drawn = false;
+#if defined( _WIN32 )
+	float ea[6], eb[6];
+	float pose[6] = { origin[0], origin[1], origin[2], -pitch_yaw_roll[0], pitch_yaw_roll[1], pitch_yaw_roll[2] };
+	cl_entity_t *e;
+
+	if( !cof.ok || !cof.dual_ok || !cof.ent_ok || *cof.dualmode != 3 )
+		return false;
+
+	e = ( cl_entity_t * )((byte *)cof.ent_a - offsetof( cl_entity_t, origin ));
+
+	memcpy( ea, cof.ent_a, sizeof( ea ));
+	memcpy( eb, cof.ent_b, sizeof( eb ));
+	memcpy( cof.ent_a, pose, sizeof( pose ));
+	memcpy( cof.ent_b, pose, sizeof( pose ));
+
+	// (the model is set first: the idle of the game is found from it)
+	{
+		model_t *dm = gEngfuncs.Mod_ForName( modelname, false, true );
+
+		if( dm && dm->type == mod_studio )
+			e->model = dm;
+	}
+
+	COF_FreezeDualAnim( e );
+	drawn = R_StudioDrawDualEntity( e, modelname );
+
+	memcpy( cof.ent_a, ea, sizeof( ea ));
+	memcpy( cof.ent_b, eb, sizeof( eb ));
+#endif
+	return drawn;
+}
+
 qboolean VR_CofDrawDual( const float *origin, const float *pitch_yaw_roll )
 {
 	qboolean wrote = false;
