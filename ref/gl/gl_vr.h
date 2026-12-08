@@ -65,7 +65,9 @@ void VR_MuzzleOffset( vec3_t att, const vec3_t f, const vec3_t l, const vec3_t u
 int VR_GetPvsOrigins( vec3_t out[3] );
 qboolean VR_TwoHandActive( void );
 qboolean VR_GripCutPlane( vec3_t n, vec3_t c );
-qboolean VR_DualCutPlane( vec3_t n, vec3_t c );	// the arm cut of the left weapon of a dual wield
+qboolean VR_DualCutPlane( vec3_t n, vec3_t c );
+qboolean VR_DualDebugWanted( void );
+float VR_DualWristCut( void );	// the arm of the left weapon is cut at the wrist of its model (-1 = off)	// the arm cut of the left weapon of a dual wield
 void VR_EndEventPose( qboolean was );
 void VR_CofSetHandLight( qboolean valid, qboolean omni, qboolean phone, const float *start, const float *dir, const float *spot );
 void VR_NewFrame( void );
@@ -97,6 +99,8 @@ void VR_UIInitCvars( void );
 void VR_UISetPointer( qboolean visible, float u, float v );
 void VR_UISetPointerLeft( qboolean visible, float u, float v );
 void VR_UIMapToWindow( float *u, float *v );	// a point of the panel -> the same point of the window (the panel may show a scaled up part of it)
+qboolean VR_UIKbdRayHit( const float origin[3], const float dir[3], int *key, float *u, float *v, float *dist );
+void VR_UISetPointerKb( int idx, qboolean visible, float u, float v );
 qboolean VR_UIRayHit( const float origin[3], const float dir[3], float *u, float *v, float *dist );
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles );
 

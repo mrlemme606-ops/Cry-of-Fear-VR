@@ -53,6 +53,9 @@ static CVAR_DEFINE_AUTO( vr_in_qs_x, "0", 0, "(internal) where the selector open
 static CVAR_DEFINE_AUTO( vr_in_qs_y, "0", 0, "(internal) where the selector opened, y" );
 static CVAR_DEFINE_AUTO( vr_in_qs_z, "0", 0, "(internal) where the selector opened, z" );
 static CVAR_DEFINE_AUTO( vr_in_qs_yaw, "0", 0, "(internal) body yaw while the selector is open" );
+static CVAR_DEFINE_AUTO( vr_in_kb_show, "0", 0, "(internal) the keyboard of the computer is drawn into the bottom left of the window (the renderer floats it in front of you)" );
+static CVAR_DEFINE_AUTO( vr_in_kb_rkey, "-1", 0, "(internal) the key the right hand points at on the floating keyboard (row * 11 + column, -2 = between keys, -1 = none)" );
+static CVAR_DEFINE_AUTO( vr_in_kb_lkey, "-1", 0, "(internal) the key the left hand points at on the floating keyboard" );
 static CVAR_DEFINE_AUTO( vr_in_ui_lkbd, "0", 0, "(internal) the left hand points at a key of the computer keyboard" );
 static CVAR_DEFINE_AUTO( vr_in_ui_lhit, "0", 0, "(internal) the left hand points at the UI panel" );
 static CVAR_DEFINE_AUTO( vr_in_ui_lx, "0", 0, "(internal) left hand: where on the UI panel, 0..1 from the left" );
@@ -290,33 +293,75 @@ static qboolean IN_VRKbdShown( void )
 	return kbd_comp_open && !kbd_dismissed && cls.state == ca_active && Cvar_VariableInteger( "vr_enable" ) && Cvar_VariableInteger( "vr_comp_keyboard" );
 }
 
+// The keyboard is drawn flush into the bottom left corner of the window (the renderer copies exactly this part out of the window and
+// floats it in front of the player; it works out the cell of the key a hand points at, see gl_vr_ui.c)
 static void IN_VRKbdRect( int *x0, int *y0, int *cell )
 {
 	int w = refState.width, h = refState.height;
-	int c = Q_min( w * 76 / 100 / 11, h * 50 / 100 / 4 );
+	int c = Q_min( w / 11, h / 4 );
 
-	// on the left, so the X that closes the computer (bottom right of the screen) stays free
 	*cell = c;
-	*x0 = w * 2 / 100;
-	*y0 = h - c * 4 - h / 50;
+	*x0 = 0;
+	*y0 = h - c * 4;
 }
 
-static qboolean IN_VRKbdHit( int px, int py, int *ch )
+// the key of each hand that was pointed at a moment ago (a trigger pull moves the controller a little)
+static int kb_cur[2] = { -1, -1 }, kb_prev[2] = { -1, -1 };
+static double kb_since[2], kb_prev_end[2];
+
+static void IN_VRKbdTrack( void )
 {
-	int x0, y0, c, row, col;
+	int h;
 
-	IN_VRKbdRect( &x0, &y0, &c );
+	for( h = 0; h < 2; h++ )
+	{
+		int key = (int)( h ? vr_in_kb_rkey.value : vr_in_kb_lkey.value );
 
-	if( px < x0 || py < y0 || px >= x0 + c * 11 || py >= y0 + c * 4 )
+		if( key < 0 && key != -2 )
+			key = -1;
+
+		if( key != kb_cur[h] )
+		{
+			if( kb_cur[h] >= 0 )
+			{
+				kb_prev[h] = kb_cur[h];
+				kb_prev_end[h] = host.realtime;
+			}
+
+			kb_cur[h] = key;
+			kb_since[h] = host.realtime;
+		}
+	}
+}
+
+// a trigger was pulled: if this hand points at the keyboard, the key is typed and the game never sees the click
+static qboolean IN_VRKbdClick( int hand )
+{
+	int key, row, col;
+
+	if( !IN_VRKbdShown( ))
 		return false;
 
-	row = ( py - y0 ) / c;
-	col = ( px - x0 ) / c;
+	IN_VRKbdTrack();
+	key = kb_cur[hand];
 
-	if( !vr_kbd_keys[row][col].label )
-		return true;	// inside the board, on nothing: swallow the click anyway
+	if( key == -1 )
+		return false;
 
-	*ch = vr_kbd_keys[row][col].ch;
+	// just moved onto this key with the pull: the key pointed at a moment ago is the one meant
+	if( key >= 0 && host.realtime - kb_since[hand] < 0.06 && kb_prev[hand] >= 0 && host.realtime - kb_prev_end[hand] < 0.12 )
+		key = kb_prev[hand];
+
+	if( key < 0 )
+		return true;	// on the board, on nothing: swallow the click
+
+	row = key / 11;
+	col = key % 11;
+
+	if( row < 0 || row > 3 || col < 0 || col > 10 || !vr_kbd_keys[row][col].label )
+		return true;
+
+	IN_VRTypeChar( vr_kbd_keys[row][col].ch );
 	return true;
 }
 
@@ -348,26 +393,21 @@ void IN_VRDrawKeyboard( void )
 	IN_VRDrawQuickSlots();
 	IN_VRMenuDraw();
 
-	int x0, y0, c, row, col, ch;
-	qboolean hit;
+	int x0, y0, c, row, col;
 	rgba_t white = { 255, 255, 255, 255 };
 	static cl_font_t kbd_font;
+	qboolean shown = IN_VRKbdShown();
 
-	int lpx = (int)( vr_in_ui_lx.value * refState.width ), lpy = (int)( vr_in_ui_ly.value * refState.height ), lch = 0;
-	qboolean lhit_kbd;
+	if(( vr_in_kb_show.value > 0.5f ) != shown )
+		Cvar_DirectSetValue( &vr_in_kb_show, shown ? 1.0f : 0.0f );
 
-	if( !IN_VRKbdShown( ))
+	if( !shown )
 	{
-		if( vr_in_ui_lkbd.value > 0.5f )
-			Cvar_DirectSetValue( &vr_in_ui_lkbd, 0.0f );
+		kb_cur[0] = kb_cur[1] = -1;
 		return;
 	}
 
-	// the left hand's cursor only exists over the keyboard
-	lhit_kbd = vr_in_ui_lhit.value > 0.5f && IN_VRKbdHit( lpx, lpy, &lch );
-
-	if(( vr_in_ui_lkbd.value > 0.5f ) != lhit_kbd )
-		Cvar_DirectSetValue( &vr_in_ui_lkbd, lhit_kbd ? 1.0f : 0.0f );
+	IN_VRKbdTrack();
 
 	// the letters get a font of their own, three times the size
 	if( !kbd_font.valid && cls.creditsFont.rendermode )
@@ -381,7 +421,9 @@ void IN_VRDrawKeyboard( void )
 
 	IN_VRKbdRect( &x0, &y0, &c );
 	ref.dllFuncs.R_Set2DMode( true );
-	hit = IN_VRKbdHit( vr_cursor_px, vr_cursor_py, &ch );
+
+	// a solid board under the keys (the keyboard floats on its own, it must not be see-through)
+	ref.dllFuncs.FillRGBA( kRenderTransTexture, x0, y0, c * 11, c * 4, 6, 6, 6, 255 );
 
 	for( row = 0; row < 4; row++ )
 	{
@@ -389,16 +431,14 @@ void IN_VRDrawKeyboard( void )
 		{
 			const vr_key_t *k = &vr_kbd_keys[row][col];
 			int x = x0 + col * c, y = y0 + row * c;
-			int lw = 0, lh = 0;
-			int over = hit && k->label && vr_cursor_px >= x && vr_cursor_px < x + c && vr_cursor_py >= y && vr_cursor_py < y + c;
-
-			if( lhit_kbd && k->label && lpx >= x && lpx < x + c && lpy >= y && lpy < y + c )
-				over = true;
+			int lw = 0, lh = 0, idx = row * 11 + col;
+			int over = ( kb_cur[1] == idx || kb_cur[0] == idx );
 
 			if( !k->label )
 				continue;
 
-			ref.dllFuncs.FillRGBA( kRenderTransTexture, x + 2, y + 2, c - 4, c - 4, over ? 90 : 20, over ? 90 : 20, over ? 90 : 20, 230 );
+			ref.dllFuncs.FillRGBA( kRenderTransTexture, x + 3, y + 3, c - 6, c - 6, over ? 95 : 28, over ? 95 : 28, over ? 95 : 28, 255 );
+
 			if( k->ch == '\b' )
 			{
 				// backspace: an arrow that points left
@@ -615,6 +655,9 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_ui_hit );
 	Cvar_RegisterVariable( &vr_in_ui_lhit );
 	Cvar_RegisterVariable( &vr_in_ui_lkbd );
+	Cvar_RegisterVariable( &vr_in_kb_show );
+	Cvar_RegisterVariable( &vr_in_kb_rkey );
+	Cvar_RegisterVariable( &vr_in_kb_lkey );
 	Cvar_RegisterVariable( &vr_swing_sound );
 	Cvar_RegisterVariable( &vr_swing_sounds );
 	Cvar_RegisterVariable( &vr_melee_hit_sounds );
@@ -811,17 +854,12 @@ static void IN_VRUpdateButtons( int buttons )
 				continue;
 			}
 
-			// the left hand's own cursor: its trigger clicks where it points (types a key of the computer's keyboard, or clicks)
+			// the left hand's own cursor: its trigger types a key of the floating keyboard of the computer
+			if( i == VRB_LTRIGGER && IN_VRKbdClick( 0 ))
+				continue;
+
 			if( i == VRB_LTRIGGER && vr_in_menu.value > 0.5f && vr_in_ui_lhit.value > 0.5f )
 			{
-				int lx = (int)( vr_in_ui_lx.value * refState.width ), ly = (int)( vr_in_ui_ly.value * refState.height ), kch = 0;
-
-				if( IN_VRKbdShown() && IN_VRKbdHit( lx, ly, &kch ))
-				{
-					if( kch ) IN_VRTypeChar( kch );
-					continue;
-				}
-
 				// anywhere else the left hand does nothing: the right hand is the cursor of every screen
 				continue;
 			}
@@ -839,16 +877,8 @@ static void IN_VRUpdateButtons( int buttons )
 			}
 
 			// the computer's keyboard: a click on a key types it, and the game never sees that click
-			if( key == K_MOUSE1 && IN_VRKbdShown())
-			{
-				int kch = 0;
-
-				if( IN_VRKbdHit( vr_cursor_px, vr_cursor_py, &kch ))
-				{
-					if( kch ) IN_VRTypeChar( kch );
-					continue;
-				}
-			}
+			if( key == K_MOUSE1 && IN_VRKbdClick( 1 ))
+				continue;
 
 			if( key )
 			{

@@ -2374,8 +2374,98 @@ static void R_StudioDrawPoints( void )
 		{
 			vec3_t gn, gc;
 			qboolean grip = RI.currententity == tr.viewent && !dualdraw && VR_GripCutPlane( gn, gc );
+			// The arm of the left weapon of a dual wield is cut at the wrist of its MODEL, by bones: the sleeve is never drawn, and
+			// neither is anything of the arm that comes before the hand (bones that are not the wrist or under it). This does not depend on
+			// where the controller is or how the weapon is turned, so it cannot miss. vr_dual_wrist = units of forearm left in front
+			byte armhide[MAXSTUDIOBONES], armkeep[MAXSTUDIOBONES];
+			int wristbone[2] = { -1, -1 };	// 0 = bones starting with l_, 1 = r_
+			vec3_t wristpos[2], wristdir[2];
+			float wristcut = dualdraw ? VR_DualWristCut() : -1.0f;
+
+			memset( armhide, 0, sizeof( armhide ));
+			memset( armkeep, 0, sizeof( armkeep ));
+
+			if( dualdraw )
+			{
+				for( int b = 0; b < nb; b++ )
+				{
+					int side = !Q_strnicmp( vrbones[b].name, "l_", 2 ) ? 0 : ( !Q_strnicmp( vrbones[b].name, "r_", 2 ) ? 1 : -1 );
+
+					if( side < 0 )
+						continue;
+
+					// the sleeve of either arm
+					if( Q_stristr( vrbones[b].name, "slv" ) || Q_stristr( vrbones[b].name, "sleeve" ))
+						armhide[b] = 1;
+
+					if( wristbone[side] < 0 && ( !Q_stricmp( vrbones[b].name + 2, "wr" ) || Q_stristr( vrbones[b].name, "wrist" )))
+						wristbone[side] = b;
+				}
+
+				for( int side = 0; side < 2; side++ )
+				{
+					int wb = wristbone[side];
+
+					if( wb < 0 )
+						continue;
+
+					// which way the forearm runs (from the elbow to the wrist) and where the wrist is
+					VectorSet( wristpos[side], g_studio.bonestransform[wb][0][3], g_studio.bonestransform[wb][1][3], g_studio.bonestransform[wb][2][3] );
+					VectorClear( wristdir[side] );
+
+					if( vrbones[wb].parent >= 0 && vrbones[wb].parent < nb )
+					{
+						int pb = vrbones[wb].parent;
+						vec3_t pp;
+
+						VectorSet( pp, g_studio.bonestransform[pb][0][3], g_studio.bonestransform[pb][1][3], g_studio.bonestransform[pb][2][3] );
+						VectorSubtract( wristpos[side], pp, wristdir[side] );
+						VectorNormalize( wristdir[side] );
+					}
+
+					for( int b = 0; b < nb; b++ )
+					{
+						int s2 = !Q_strnicmp( vrbones[b].name, "l_", 2 ) ? 0 : ( !Q_strnicmp( vrbones[b].name, "r_", 2 ) ? 1 : -1 );
+						int p = b;
+						qboolean under = false;
+
+						if( s2 != side )
+							continue;
+
+						for( int guard = 0; p >= 0 && p < nb && guard < MAXSTUDIOBONES; guard++ )
+						{
+							if( p == wb )
+							{
+								under = true;
+								break;
+							}
+
+							p = vrbones[p].parent;
+						}
+
+						// before the hand: hidden (a little of the forearm may stay, see below)
+						if( !under && wristcut >= 0.0f )
+						{
+							if( !armhide[b] ) armkeep[b] = 1;	// = "arm bone before the wrist", decided vertex by vertex
+						}
+					}
+				}
+
+				if( VR_DualDebugWanted( ))
+				{
+					static char said[64];
+
+					if( Q_stricmp( said, r_dual_name ))
+					{
+						Q_strncpy( said, r_dual_name, sizeof( said ));
+						gEngfuncs.Con_Printf( "VR dual: arm cut of %s: wrist bone l %d / r %d, vr_dual_wrist %g (%s)\n", r_dual_name, wristbone[0], wristbone[1], wristcut,
+							wristcut >= 0.0f && ( wristbone[0] >= 0 || wristbone[1] >= 0 ) ? "cut at the wrist by bones" : "cut by the plane" );
+					}
+				}
+			}
+
 			vec3_t dn, dc;
-			qboolean dcut = dualdraw && VR_DualCutPlane( dn, dc );
+			qboolean dcut = dualdraw && ( wristcut < 0.0f || ( wristbone[0] < 0 && wristbone[1] < 0 )) && VR_DualCutPlane( dn, dc );
 
 			for( int i = 0; i < numverts; i++ )
 			{
@@ -2390,6 +2480,26 @@ static void R_StudioDrawPoints( void )
 
 					if( DotProduct( d, gn ) < 0.0f )
 						g_studio.vr_hidden[i] = true;
+				}
+
+				// the sleeve of the left weapon, always; the arm before the wrist, by bones
+				if( dualdraw && !g_studio.vr_hidden[i] && pvertbone[i] < nb )
+				{
+					int pb = pvertbone[i];
+
+					if( armhide[pb] )
+						g_studio.vr_hidden[i] = true;
+					else if( armkeep[pb] )
+					{
+						int side = !Q_strnicmp( vrbones[pb].name, "l_", 2 ) ? 0 : 1;
+						vec3_t d;
+
+						VectorSubtract( g_studio.verts[i], wristpos[side], d );
+
+						// (a vertex is kept only if it is within vr_dual_wrist units behind the wrist, along the forearm)
+						if( DotProduct( d, wristdir[side] ) < -wristcut )
+							g_studio.vr_hidden[i] = true;
+					}
 				}
 
 				// the arm of the left weapon of a dual wield (the bones of its arms start with l_ or r_), cut behind the wrist

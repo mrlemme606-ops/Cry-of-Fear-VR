@@ -275,6 +275,7 @@ static CVAR_DEFINE_AUTO( vr_dual_debug, "0", 0, "1 = print once a second whether
 static CVAR_DEFINE_AUTO( vr_dual_cut, "5", FCVAR_ARCHIVE, "where the arm of the left hand weapon is cut off, in units behind the hand (saved with vr_weapon_save_left)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_nightstick, "16", FCVAR_ARCHIVE, "arm cut of a nightstick in the left hand, units behind the hand (the stick reaches far behind the grip). Tune live with vr_dual_cut, then vr_weapon_save_left" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_pitch, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: pitch degrees (saved with vr_weapon_save_left)" );
+static CVAR_DEFINE_AUTO( vr_dual_wrist, "0", FCVAR_ARCHIVE, "the arm of the left weapon of a dual wield is cut at the WRIST of its model (everything of the arm before the hand, and the whole sleeve, is not drawn): how many units of the forearm stay in front of the cut. 0 = cut right at the hand. -1 = off, the arm is cut by the plane of vr_dual_cut, vr_dual_cut_pitch and vr_dual_cut_yaw instead (the sleeve is hidden either way)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_yaw, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: yaw degrees (saved with vr_weapon_save_left)" );
 static CVAR_DEFINE_AUTO( vr_ui_key, "1", FCVAR_ARCHIVE, "the window is the floating UI. If something of the game covers all of it with opaque black (it did while dual wielding), black counts as see-through. 0 = never, 1 = only when the window is covered, 2 = always" );
 static CVAR_DEFINE_AUTO( vr_ui_key_gain, "1.5", FCVAR_ARCHIVE, "how solid the UI is drawn when the black cover is removed (1 = like on black, higher = brighter on the world)" );
@@ -504,6 +505,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cut_pitch );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cut_nightstick );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cut_yaw );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_wrist );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_anim_play );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_anim_hold );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_debug );
@@ -1180,7 +1182,28 @@ static void VR_PublishUI( void )
 	vr.ui_hit = ( !menu_var || menu_var->value > 0.5f ) && vr.hand[1].valid
 		&& VR_UIRayHit( vr.hand[1].origin_t, vr.hand[1].dir_t, &u, &v, &dist );
 	vr.ui_dist = dist;
-	VR_UISetPointer( vr.ui_hit, u, v );
+
+	// the floating keyboard of the computer is in front of the panel: a hand that points at it types on it, not on the panel
+	{
+		static cvar_t *kbshow;
+		int rk = -1;
+		float ku = 0.0f, kv = 0.0f, kd = 0.0f;
+		qboolean rkb;
+
+		if( !kbshow ) kbshow = gEngfuncs.pfnGetCvarPointer( "vr_in_kb_show" );
+
+		rkb = kbshow && kbshow->value > 0.5f && vr.hand[1].valid && VR_UIKbdRayHit( vr.hand[1].origin_t, vr.hand[1].dir_t, &rk, &ku, &kv, &kd )
+			&& !( vr.ui_hit && dist < kd );
+
+		if( rkb )
+			vr.ui_hit = false;
+
+		gEngfuncs.Cvar_SetValue( "vr_in_kb_rkey", rkb ? (float)rk : -1.0f );
+
+		if( rkb )
+			VR_UISetPointerKb( 0, true, ku, kv );
+		else VR_UISetPointer( vr.ui_hit, u, v );
+	}
 
 	gEngfuncs.Cvar_SetValue( "vr_in_ui_hit", vr.ui_hit ? 1.0f : 0.0f );
 
@@ -1198,13 +1221,29 @@ static void VR_PublishUI( void )
 		qboolean lhit = ( !menu_var || menu_var->value > 0.5f ) && vr.hand[0].valid
 			&& VR_UIRayHit( vr.hand[0].origin_t, vr.hand[0].dir_t, &lu, &lv, &ld );
 
-		gEngfuncs.Cvar_SetValue( "vr_in_ui_lhit", lhit ? 1.0f : 0.0f );
+		// the left hand has a cursor only on the floating keyboard of the computer
 		{
-			static cvar_t *lkbd;
+			static cvar_t *kbshow;
+			int lk = -1;
+			float ku = 0.0f, kv = 0.0f, kd = 0.0f;
+			qboolean lkb;
 
-			if( !lkbd ) lkbd = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_lkbd" );
-			VR_UISetPointerLeft( lhit && lkbd && lkbd->value > 0.5f, lu, lv );
+			if( !kbshow ) kbshow = gEngfuncs.pfnGetCvarPointer( "vr_in_kb_show" );
+
+			lkb = kbshow && kbshow->value > 0.5f && vr.hand[0].valid && VR_UIKbdRayHit( vr.hand[0].origin_t, vr.hand[0].dir_t, &lk, &ku, &kv, &kd )
+				&& !( lhit && ld < kd );
+
+			if( lkb )
+				lhit = false;
+
+			gEngfuncs.Cvar_SetValue( "vr_in_kb_lkey", lkb ? (float)lk : -1.0f );
+
+			if( lkb )
+				VR_UISetPointerKb( 1, true, ku, kv );
+			else VR_UISetPointerLeft( false, 0.0f, 0.0f );
 		}
+
+		gEngfuncs.Cvar_SetValue( "vr_in_ui_lhit", lhit ? 1.0f : 0.0f );
 
 		if( lhit )
 		{
@@ -1825,6 +1864,16 @@ qboolean VR_GripCutPlane( vec3_t n, vec3_t c )
 // The plane behind which the arm of the left weapon of a dual wield is cut off (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw), in the
 // space the model's vertices are in while they are worked on (the weapon is drawn scaled around its hand, so the point is mapped back).
 // The arm is cut vertex by vertex with it (gl_studio.c), so it does not depend on which meshes or clip planes the draw goes through
+qboolean VR_DualDebugWanted( void )
+{
+	return vr_dual_debug.value != 0.0f;
+}
+
+float VR_DualWristCut( void )
+{
+	return vr_dual_wrist.value;
+}
+
 qboolean VR_DualCutPlane( vec3_t n, vec3_t c )
 {
 	float cp = DEG2RAD( vr_dual_cut_pitch.value ), cy = DEG2RAD( vr_dual_cut_yaw.value ), sc = vr_dual_draw_scale;

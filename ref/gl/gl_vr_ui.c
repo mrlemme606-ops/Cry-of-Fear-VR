@@ -61,6 +61,11 @@ static CVAR_DEFINE_AUTO( vr_kbd_float, "1", FCVAR_ARCHIVE, "1 = the keyboard for
 static CVAR_DEFINE_AUTO( vr_kbd_dist, "0.32", FCVAR_ARCHIVE, "how far in front of you the floating keyboard is, in meters" );
 static CVAR_DEFINE_AUTO( vr_kbd_drop, "0.50", FCVAR_ARCHIVE, "how far below your head the floating keyboard is, in meters (about chest height)" );
 static CVAR_DEFINE_AUTO( vr_kbd_tilt, "40", FCVAR_ARCHIVE, "how far the floating keyboard is tilted up toward you, in degrees (0 = standing upright, 90 = lying flat)" );
+static CVAR_DEFINE_AUTO( vr_ui_zoom_max, "4", FCVAR_ARCHIVE, "the most a menu may be scaled up when what it shows is small (the computer, the padlock). vr_ui_zoom 1 still switches the scaling off" );
+static CVAR_DEFINE_AUTO( vr_kb_width, "0.50", FCVAR_ARCHIVE, "width in meters of the floating keyboard of the computer" );
+static CVAR_DEFINE_AUTO( vr_kb_dist, "0.38", FCVAR_ARCHIVE, "how far in front of you the floating keyboard of the computer is, in meters" );
+static CVAR_DEFINE_AUTO( vr_kb_drop, "0.42", FCVAR_ARCHIVE, "how far below your head the floating keyboard of the computer is, in meters" );
+static CVAR_DEFINE_AUTO( vr_kb_tilt, "45", FCVAR_ARCHIVE, "how far the floating keyboard of the computer is tilted up toward you, in degrees" );
 static CVAR_DEFINE_AUTO( vr_ui_alpha, "1.0", 0, "overall opacity of the UI panel" );
 
 static struct
@@ -86,6 +91,9 @@ static struct
 	qboolean		found;
 	float			box[4];
 	int			scan_wait;
+	int			active_frames;	// frames the current menu has been open
+	qboolean		first;		// the next found box is taken at once (the menu just opened)
+	double			last_time;
 } ui = { 0 };
 
 // the dot that shows where the hand points, a second overlay above the panel
@@ -93,10 +101,24 @@ typedef struct
 {
 	VROverlayHandle_t	handle;
 	qboolean		created, failed, shown;
-	qboolean		want;
+	qboolean		want, onkb;
 	float			u, v;
 	GLuint			tex;
 } vr_dot_t;
+
+// the keyboard of the computer, floating in front of the player (11 x 4 keys, the engine draws it into the bottom left of the window)
+#define KB_COLS 11
+#define KB_ROWS 4
+static const int kb_rowlen[KB_ROWS] = { 11, 10, 9, 8 };
+static struct
+{
+	VROverlayHandle_t	handle;
+	qboolean		created, failed, shown, want, valid;
+	GLuint			tex;
+	int			tw, th;
+	HmdMatrix34_t		mat;
+	float			w, h;
+} kb;
 
 static vr_dot_t dots[2];	// 0 = right hand, 1 = left hand: both are the same blue dot
 
@@ -140,6 +162,11 @@ void VR_UIInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_dist );
 	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_drop );
 	gEngfuncs.Cvar_RegisterVariable( &vr_kbd_tilt );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ui_zoom_max );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kb_width );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kb_dist );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kb_drop );
+	gEngfuncs.Cvar_RegisterVariable( &vr_kb_tilt );
 }
 
 // the panel shows only a part of the window (see vr_ui_zoom): a point on the panel (u to the right, v from the bottom, 0 to 1) is this
@@ -153,12 +180,21 @@ void VR_UIMapToWindow( float *u, float *v )
 	*v = 1.0f - ( ui.v0 + ( 1.0f - *v ) * ( ui.v1 - ui.v0 ));	// (the part is counted from the top)
 }
 
-// Look at the window (what the menu has drawn) and write down the box that has something in it: any pixel that is not nearly black.
+static void VR_ParseFloats( const char *str, float *out, int count );
+
+// Look at the window (what the menu has drawn) and write down the box that has something in it. What does not count:
+//  - a flat colour over everything (a fade of the screen): the colour of the top edge of the window is the background,
+//  - the strips at the bottom where the health and ammo of the HUD live (they come and go while a menu is open, and made the
+//    menu zoom late, once they had faded away),
+//  - a small square around where the hands point (the game's own mouse cursor).
 static void VR_UIScanContent( int w, int h )
 {
 	static byte *buf;
 	static int buf_size;
-	int x, y, size = w * h * 4, minx = w, maxx = -1, miny = h, maxy = -1;
+	int x, y, size = w * h * 4, minx = w, maxx = -1, miny = h, maxy = -1, bg[3] = { 0, 0, 0 };
+	int hx0[2] = { 0, 0 }, hx1[2] = { 0, 0 }, hy1 = 0, cur[2][4], i;
+	float band[2] = { 0.0f, 0.14f }, xs[2][2] = { { 0.0f, 0.18f }, { 0.86f, 1.0f } };
+	static cvar_t *cx, *cy, *clx, *cly, *kbshow;
 
 	if( w <= 0 || h <= 0 )
 		return;
@@ -176,6 +212,50 @@ static void VR_UIScanContent( int w, int h )
 	pglPixelStorei( GL_PACK_ALIGNMENT, 1 );
 	pglReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf );
 
+	// the background: the top edge of the window, when it is one flat colour
+	{
+		const byte *p0 = buf + (size_t)( h - 3 ) * w * 4 + 8 * 4, *p1 = buf + (size_t)( h - 3 ) * w * 4 + ( w / 2 ) * 4, *p2 = buf + (size_t)( h - 3 ) * w * 4 + ( w - 9 ) * 4;
+		qboolean flat = true;
+
+		for( i = 0; i < 3; i++ )
+		{
+			if( abs( (int)p0[i] - (int)p1[i] ) > 6 || abs( (int)p0[i] - (int)p2[i] ) > 6 )
+				flat = false;
+		}
+
+		if( flat )
+		{
+			for( i = 0; i < 3; i++ )
+				bg[i] = ( p0[i] + p1[i] + p2[i] ) / 3;
+		}
+	}
+
+	VR_ParseFloats( vr_hud_band.string, band, 2 );
+	VR_ParseFloats( vr_hud_x1.string, xs[0], 2 );
+	VR_ParseFloats( vr_hud_x2.string, xs[1], 2 );
+	hy1 = (int)( bound( 0.0f, band[1], 1.0f ) * h );
+
+	for( i = 0; i < 2; i++ )
+	{
+		hx0[i] = (int)( bound( 0.0f, xs[i][0], 1.0f ) * w );
+		hx1[i] = (int)( bound( 0.0f, xs[i][1], 1.0f ) * w );
+	}
+
+	if( !cx ) cx = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_x" );
+	if( !cy ) cy = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_y" );
+	if( !clx ) clx = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_lx" );
+	if( !cly ) cly = gEngfuncs.pfnGetCvarPointer( "vr_in_ui_ly" );
+	if( !kbshow ) kbshow = gEngfuncs.pfnGetCvarPointer( "vr_in_kb_show" );
+
+	// (the cursor squares: x0, y0 from the bottom, x1, y1)
+	for( i = 0; i < 2; i++ )
+	{
+		float fx = i ? ( clx ? clx->value : -1.0f ) : ( cx ? cx->value : -1.0f ), fy = i ? ( cly ? cly->value : -1.0f ) : ( cy ? cy->value : -1.0f );
+		int px = (int)( fx * w ), py = (int)(( 1.0f - fy ) * h ), r = w / 22;
+
+		cur[i][0] = px - r; cur[i][1] = py - r; cur[i][2] = px + r; cur[i][3] = py + r;
+	}
+
 	for( y = 0; y < h; y += 4 )
 	{
 		const byte *row = buf + (size_t)y * w * 4;
@@ -183,16 +263,25 @@ static void VR_UIScanContent( int w, int h )
 		for( x = 0; x < w; x += 4 )
 		{
 			const byte *p = row + x * 4;
+			int d = Q_max( abs( (int)p[0] - bg[0] ), Q_max( abs( (int)p[1] - bg[1] ), abs( (int)p[2] - bg[2] )));
 
-			if( Q_max( p[0], Q_max( p[1], p[2] )) > 28 )
-			{
-				if( x < minx ) minx = x;
-				if( x > maxx ) maxx = x;
-				if( y < miny ) miny = y;	// (rows come from the bottom)
-				if( y > maxy ) maxy = y;
-			}
+			if( d <= 28 )
+				continue;
+
+			if( y < hy1 && (( x >= hx0[0] && x < hx1[0] ) || ( x >= hx0[1] && x < hx1[1] )))
+				continue;
+
+			if(( x >= cur[0][0] && x < cur[0][2] && y >= cur[0][1] && y < cur[0][3] ) || ( x >= cur[1][0] && x < cur[1][2] && y >= cur[1][1] && y < cur[1][3] ))
+				continue;
+
+			if( x < minx ) minx = x;
+			if( x > maxx ) maxx = x;
+			if( y < miny ) miny = y;	// (rows come from the bottom)
+			if( y > maxy ) maxy = y;
 		}
 	}
+
+	(void)kbshow;
 
 	if( maxx < 0 || maxy < 0 )
 	{
@@ -582,6 +671,7 @@ static void VR_UIUpdateHUD( void )
 
 void VR_UISetPointer( qboolean visible, float u, float v )
 {
+	dots[0].onkb = false;
 	dots[0].want = visible;
 	dots[0].u = u;
 	dots[0].v = v;
@@ -589,9 +679,19 @@ void VR_UISetPointer( qboolean visible, float u, float v )
 
 void VR_UISetPointerLeft( qboolean visible, float u, float v )
 {
+	dots[1].onkb = false;
 	dots[1].want = visible;
 	dots[1].u = u;
 	dots[1].v = v;
+}
+
+// the dot of a hand that points at the floating keyboard
+void VR_UISetPointerKb( int idx, qboolean visible, float u, float v )
+{
+	dots[idx & 1].onkb = true;
+	dots[idx & 1].want = visible;
+	dots[idx & 1].u = u;
+	dots[idx & 1].v = v;
 }
 
 // a small round marker: grey centre, dark outline, see-through outside (grey, like the rest of the game)
@@ -664,14 +764,30 @@ static void VR_UIUpdateOnePointer( const HmdMatrix34_t *panel, int idx )
 	}
 
 	// on the panel where the ray hits, a little toward the viewer so it never sinks into the panel
-	ox = ( dot->u - 0.5f ) * ui.w;
-	oy = ( dot->v - 0.5f ) * ui.h;
-	m = *panel;
+	if( dot->onkb && kb.valid )
+	{
+		// on the floating keyboard (smaller, its keys are small)
+		ox = ( dot->u - 0.5f ) * kb.w;
+		oy = ( dot->v - 0.5f ) * kb.h;
+		m = kb.mat;
 
-	for( i = 0; i < 3; i++ )
-		m.m[i][3] = panel->m[i][3] + panel->m[i][0] * ox + panel->m[i][1] * oy + panel->m[i][2] * 0.012f;
+		for( i = 0; i < 3; i++ )
+			m.m[i][3] = kb.mat.m[i][3] + kb.mat.m[i][0] * ox + kb.mat.m[i][1] * oy + kb.mat.m[i][2] * 0.006f;
 
-	ui.overlay->SetOverlayWidthInMeters( dot->handle, vr_ui_pointer.value );
+		ui.overlay->SetOverlayWidthInMeters( dot->handle, vr_ui_pointer.value * 0.45f );
+	}
+	else
+	{
+		ox = ( dot->u - 0.5f ) * ui.w;
+		oy = ( dot->v - 0.5f ) * ui.h;
+		m = *panel;
+
+		for( i = 0; i < 3; i++ )
+			m.m[i][3] = panel->m[i][3] + panel->m[i][0] * ox + panel->m[i][1] * oy + panel->m[i][2] * 0.012f;
+
+		ui.overlay->SetOverlayWidthInMeters( dot->handle, vr_ui_pointer.value );
+	}
+
 	ui.overlay->SetOverlayTransformAbsolute( dot->handle, (ETrackingUniverseOrigin)1, &m );
 
 	if( !dot->shown )
@@ -846,6 +962,194 @@ static void VR_UIKeyboard( void )
 	}
 }
 
+/*
+=================
+The keyboard of the computer. The engine (in_vr.c) draws it into the bottom left of the window like it always did (11 x 4 keys, cells
+of min( width / 11, height / 4 ) pixels, vr_in_kb_show says it is there). Here it is copied out of the window into a texture of its
+own and wiped from the window, so the screen of the computer has the whole panel, and the copy is shown by an overlay of its own
+that floats in front of the player. The renderer also works out which key each hand points at (vr_in_kb_rkey, vr_in_kb_lkey).
+=================
+*/
+static void VR_UIKbdCapture( int w, int h )
+{
+	static cvar_t *show_cv;
+	int c, bw, bh;
+	GLint scissor_box[4];
+	GLfloat clear[4];
+	GLboolean scissor;
+
+	if( !show_cv ) show_cv = gEngfuncs.pfnGetCvarPointer( "vr_in_kb_show" );
+
+	kb.want = false;
+
+	if( !show_cv || show_cv->value < 0.5f || kb.failed || !VR_IsActive( ))
+		return;
+
+	c = Q_min( w / KB_COLS, h / KB_ROWS );
+	bw = c * KB_COLS;
+	bh = c * KB_ROWS;
+
+	if( c < 8 )
+		return;
+
+	if( !kb.tex || kb.tw != bw || kb.th != bh )
+	{
+		if( kb.tex )
+			pglDeleteTextures( 1, &kb.tex );
+
+		pglGenTextures( 1, &kb.tex );
+		pglBindTexture( GL_TEXTURE_2D, kb.tex );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		pglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, bw, bh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+		kb.tw = bw;
+		kb.th = bh;
+	}
+
+	pglBindTexture( GL_TEXTURE_2D, kb.tex );
+	pglCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, 0, 0, bw, bh );
+	glState.currentTextures[glState.activeTMU] = -1;
+	glState.currentTexturesIndex[glState.activeTMU] = -1;
+
+	// wipe it from the window
+	scissor = pglIsEnabled( GL_SCISSOR_TEST );
+	pglGetIntegerv( GL_SCISSOR_BOX, scissor_box );
+	pglGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	pglClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	pglEnable( GL_SCISSOR_TEST );
+	pglScissor( 0, 0, bw, bh );
+	pglClear( GL_COLOR_BUFFER_BIT );
+	pglScissor( scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3] );
+
+	if( !scissor )
+		pglDisable( GL_SCISSOR_TEST );
+
+	pglClearColor( clear[0], clear[1], clear[2], clear[3] );
+	kb.want = true;
+}
+
+// where the keyboard floats: in front of your chest, tilted up toward you, turned the way the panel faces
+static void VR_UIUpdateKeyboard( const float hm[3][4] )
+{
+	float sy, cy, ta = DEG2RAD( vr_kb_tilt.value ), ca = cos( ta ), sa = sin( ta ), r[3], u[3], n[3], dist = vr_kb_dist.value, drop = vr_kb_drop.value;
+	Texture_t tex;
+	VRTextureBounds_t bounds;
+	int i;
+
+	if( !ui.overlay || kb.failed )
+		return;
+
+	if( !kb.want || !ui.have_yaw || !kb.tex )
+	{
+		kb.valid = false;
+
+		if( kb.shown )
+		{
+			ui.overlay->HideOverlay( kb.handle );
+			kb.shown = false;
+		}
+
+		return;
+	}
+
+	if( !kb.created )
+	{
+		if( ui.overlay->CreateOverlay( (char *)"xash3d.cof.keyboard.float", (char *)"Cry of Fear computer keyboard", &kb.handle ) != EVROverlayError_VROverlayError_None )
+		{
+			kb.failed = true;
+			gEngfuncs.Con_Printf( S_ERROR "VR: the overlay for the floating keyboard could not be created\n" );
+			return;
+		}
+
+		ui.overlay->SetOverlaySortOrder( kb.handle, 5 );	// above the panel, below the dots
+		kb.created = true;
+	}
+
+	sy = sin( ui.panel_yaw );
+	cy = cos( ui.panel_yaw );
+	r[0] = cy;		r[1] = 0.0f;	r[2] = sy;
+	n[0] = -sy * ca;	n[1] = sa;	n[2] = cy * ca;
+	u[0] = sa * sy;	u[1] = ca;	u[2] = -sa * cy;
+
+	for( i = 0; i < 3; i++ )
+	{
+		kb.mat.m[i][0] = r[i];
+		kb.mat.m[i][1] = u[i];
+		kb.mat.m[i][2] = n[i];
+	}
+
+	kb.mat.m[0][3] = hm[0][3] + sy * dist;
+	kb.mat.m[1][3] = hm[1][3] - drop;
+	kb.mat.m[2][3] = hm[2][3] - cy * dist;
+	kb.w = bound( 0.2f, vr_kb_width.value, 1.2f );
+	kb.h = kb.w * (float)kb.th / (float)kb.tw;
+	kb.valid = true;
+
+	tex.handle = (void *)(uintptr_t)kb.tex;
+	tex.eType = (ETextureType)1;
+	tex.eColorSpace = (EColorSpace)1;
+	bounds.uMin = 0.0f; bounds.uMax = 1.0f; bounds.vMin = 0.0f; bounds.vMax = 1.0f;
+
+	ui.overlay->SetOverlayWidthInMeters( kb.handle, kb.w );
+	ui.overlay->SetOverlayAlpha( kb.handle, 1.0f );
+	ui.overlay->SetOverlayTransformAbsolute( kb.handle, (ETrackingUniverseOrigin)1, &kb.mat );
+	ui.overlay->SetOverlayTexture( kb.handle, &tex );
+	ui.overlay->SetOverlayTextureBounds( kb.handle, &bounds );
+
+	if( !kb.shown )
+	{
+		ui.overlay->ShowOverlay( kb.handle );
+		kb.shown = true;
+	}
+}
+
+// Where does a ray (tracking space, meters) hit the floating keyboard? key: row * 11 + column of the key, or -2 for the board between
+// the keys. u: 0..1 from the left, v: 0..1 from the bottom
+qboolean VR_UIKbdRayHit( const float origin[3], const float dir[3], int *key, float *u, float *v, float *dist )
+{
+	float nrm[3], denom, t, rel[3], x, y;
+	int i, row, col;
+
+	if( !kb.valid )
+		return false;
+
+	for( i = 0; i < 3; i++ )
+		nrm[i] = kb.mat.m[i][2];
+
+	denom = dir[0] * nrm[0] + dir[1] * nrm[1] + dir[2] * nrm[2];
+
+	if( fabs( denom ) < 0.0001f )
+		return false;
+
+	t = (( kb.mat.m[0][3] - origin[0] ) * nrm[0] + ( kb.mat.m[1][3] - origin[1] ) * nrm[1] + ( kb.mat.m[2][3] - origin[2] ) * nrm[2] ) / denom;
+
+	if( t <= 0.0f || t > 5.0f )
+		return false;
+
+	for( i = 0; i < 3; i++ )
+		rel[i] = origin[i] + dir[i] * t - kb.mat.m[i][3];
+
+	x = ( rel[0] * kb.mat.m[0][0] + rel[1] * kb.mat.m[1][0] + rel[2] * kb.mat.m[2][0] ) / kb.w + 0.5f;
+	y = ( rel[0] * kb.mat.m[0][1] + rel[1] * kb.mat.m[1][1] + rel[2] * kb.mat.m[2][1] ) / kb.h + 0.5f;
+
+	if( x < 0.0f || x >= 1.0f || y < 0.0f || y >= 1.0f )
+		return false;
+
+	col = (int)( x * KB_COLS );
+	row = (int)(( 1.0f - y ) * KB_ROWS );
+	col = bound( 0, col, KB_COLS - 1 );
+	row = bound( 0, row, KB_ROWS - 1 );
+
+	*key = col < kb_rowlen[row] ? row * KB_COLS + col : -2;
+	*u = x;
+	*v = y;
+	*dist = t;
+	return true;
+}
+
 // called at the very start of R_EndFrame, before the frame is presented
 void VR_UIUpdate( void )
 {
@@ -857,6 +1161,9 @@ void VR_UIUpdate( void )
 	int w = gpGlobals->width, h = gpGlobals->height;
 
 	VR_UIProbe();
+
+	// the floating keyboard comes out of the window first: it is not part of what the menu shows (and is not looked at for the zoom)
+	VR_UIKbdCapture( w, h );
 	VR_KeyWindowAlpha();
 
 	// no 3D picture this frame (the intro videos, the Xash menu, loading): the panel with the window is all there is,
@@ -923,14 +1230,18 @@ void VR_UIUpdate( void )
 		if( !active )
 		{
 			ui.found = false;
-			ui.scan_wait = 5;	// (the first picture of the next menu is looked at at once)
+			ui.first = true;	// (the first picture of the next menu is looked at, and taken, at once)
+			ui.active_frames = 0;
+			ui.scan_wait = 99;
 		}
 		else if( vr_ui_zoom.value > 1.001f )
 		{
-			// the menus of the game: show the part of the window that has something in it, scaled up as far as vr_ui_zoom allows.
-			// Each menu has its own size and place (the padlock is a few rollers at the bottom, the inventory a block in the middle,
-			// the console is the whole top), so where the picture is is looked for every few frames
-			if( ++ui.scan_wait >= 6 )
+			// the menus of the game: show the part of the window that has something in it, scaled up as far as allowed. Each menu has
+			// its own size and place, so where the picture is is looked for. Every frame while the menu is new, then every few frames
+			ui.active_frames++;
+			ui.scan_wait++;
+
+			if( ui.first || ui.active_frames < 30 || ui.scan_wait >= 3 )
 			{
 				ui.scan_wait = 0;
 				VR_UIScanContent( w, h );
@@ -938,11 +1249,12 @@ void VR_UIUpdate( void )
 
 			if( ui.found )
 			{
+				float zmax = bound( 1.0f, Q_max( vr_ui_zoom.value, vr_ui_zoom_max.value ), 6.0f );
 				float bw = ui.box[1] - ui.box[0], bh = ui.box[3] - ui.box[2];
-				float sz = Q_max( Q_max( bw, bh ) * 1.12f, 1.0f / Q_min( vr_ui_zoom.value, 4.0f ));
+				float sz = Q_max( Q_max( bw, bh ) * 1.08f, 1.0f / zmax );
 				float cx = ( ui.box[0] + ui.box[1] ) * 0.5f, cy = ( ui.box[2] + ui.box[3] ) * 0.5f, x0, y0;
 
-				sz = bound( 0.2f, sz, 1.0f );
+				sz = bound( 0.15f, sz, 1.0f );
 				x0 = bound( 0.0f, cx - sz * 0.5f, 1.0f - sz );
 				y0 = bound( 0.0f, cy - sz * 0.5f, 1.0f - sz );
 				want[0] = x0;
@@ -950,13 +1262,37 @@ void VR_UIUpdate( void )
 				want[2] = y0;
 				want[3] = y0 + sz;
 			}
+			else if( !ui.first )
+			{
+				// nothing found for a moment: stay as it is
+				want[0] = ui.u0; want[1] = ui.u1; want[2] = ui.v0; want[3] = ui.v1;
+			}
 		}
 
-		// the part to show is the wanted part, at once (the menu opens in its scaled up state). A tiny change of what was found is
-		// ignored, it would only make the picture shimmer
-		if( !active || ui.u1 <= ui.u0 || fabs( want[0] - ui.u0 ) + fabs( want[1] - ui.u1 ) + fabs( want[2] - ui.v0 ) + fabs( want[3] - ui.v1 ) > 0.03f )
+		// The part to show: at once when the menu has just opened (it opens in its scaled up state, nothing glides). Later changes
+		// of what the menu shows (another screen of the inventory) glide over a tenth of a second instead of popping, and a tiny
+		// change is ignored, it would only make the picture shimmer
 		{
-			ui.u0 = want[0]; ui.u1 = want[1]; ui.v0 = want[2]; ui.v1 = want[3];
+			double now = gp_host ? gp_host->realtime : 0.0;
+			float k = ( now > ui.last_time && now - ui.last_time < 0.5 ) ? 1.0f - exp( -(float)( now - ui.last_time ) / 0.09f ) : 1.0f;
+			float delta = fabs( want[0] - ui.u0 ) + fabs( want[1] - ui.u1 ) + fabs( want[2] - ui.v0 ) + fabs( want[3] - ui.v1 );
+
+			ui.last_time = now;
+
+			if( !active || ui.u1 <= ui.u0 || ui.v1 <= ui.v0 || ( ui.first && ui.found ))
+			{
+				ui.u0 = want[0]; ui.u1 = want[1]; ui.v0 = want[2]; ui.v1 = want[3];
+
+				if( ui.found )
+					ui.first = false;
+			}
+			else if( delta > 0.008f )
+			{
+				ui.u0 += ( want[0] - ui.u0 ) * k;
+				ui.u1 += ( want[1] - ui.u1 ) * k;
+				ui.v0 += ( want[2] - ui.v0 ) * k;
+				ui.v1 += ( want[3] - ui.v1 ) * k;
+			}
 		}
 
 		// The menus of the game are drawn over a transparent window, so their see-through parts (the slots of the inventory) show the
@@ -1076,6 +1412,7 @@ void VR_UIUpdate( void )
 		return;
 	}
 
+	VR_UIUpdateKeyboard( m );
 	VR_UIUpdatePointer( &panel );
 	VR_UIUpdateHUD();
 	VR_DrainGLErrors();
