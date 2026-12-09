@@ -156,7 +156,7 @@ void R_StudioSetDualPose( qboolean on, const char *model, const float *origin, c
 int R_StudioDualHits( void );
 int R_StudioDualPoints( void );
 int R_StudioDualAll( void );
-qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname );
+qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean mirror );
 void VR_ReloadTick( void );
 void VR_ReloadSetGunPose( const vec3_t origin, const vec3_t angles, float scale );
 void VR_ReloadObserve( const char *label, float animtime );

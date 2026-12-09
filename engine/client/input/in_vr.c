@@ -2043,7 +2043,9 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 		float push = sqrt( fwd * fwd + side * side );
 		float speed = VectorLength( clgame.pmove->velocity );
 
-		if( push > 0.6f && speed < 15.0f && !on_ladder && !on_boat && !FBitSet( clgame.pmove->flags, FL_FROZEN ))
+		// (no exception for FL_FROZEN: the game's own ladders and its boat hold the player in that state while the keys drive them,
+		// which is why they stopped working when that exception was added)
+		if( push > 0.6f && speed < 15.0f && !on_ladder && !on_boat )
 		{
 			if( stuck_since == 0.0 )
 				stuck_since = host.realtime;

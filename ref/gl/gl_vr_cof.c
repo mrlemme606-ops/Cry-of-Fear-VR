@@ -72,6 +72,7 @@ static CVAR_DEFINE_AUTO( vr_cof_prepass, "0", 0, "1 = still honour vr_eye_prepas
 #define COF_DLIGHT_KEY		0x104CC574u
 #define COF_FN_DLIGHTALLOC	0x1005C0F0u
 #define COF_SECONDARY		0x10556B48u	// HUD_DrawNormalTriangles draws the secondary view models (goggles, dual weapon...) when this is set
+#define COF_CURWEAPON		0x1018D578u	// pointer to the weapon of the player; its id (at +156) 15 = the left weapon is drawn mirrored
 #define COF_DUAL_NAME		0x10545870u	// char[64] model of the weapon in the left hand (DualWield message)
 #define COF_DUAL_MODE		0x105458B0u	// 3 = a weapon model
 #define COF_VANGLES		0x1055962Cu	// 3 floats: view pitch (down positive), yaw, roll
@@ -106,6 +107,7 @@ static struct
 	volatile int	*secondary;
 	char		*dualname;
 	int		*dualmode;
+	int		**curweapon;
 	float		*vangles, *vorigin;
 	float		*ent_a, *ent_b;
 	char		*slots;
@@ -291,6 +293,7 @@ static void COF_Resolve( void )
 		cof.secondary = (volatile int *)( base + COF_RVA( COF_SECONDARY ));
 		cof.dualname = (char *)( base + COF_RVA( COF_DUAL_NAME ));
 		cof.dualmode = (int *)( base + COF_RVA( COF_DUAL_MODE ));
+		cof.curweapon = (int **)( base + COF_RVA( COF_CURWEAPON ));
 		cof.vangles = (float *)( base + COF_RVA( COF_VANGLES ));
 		cof.vorigin = (float *)( base + COF_RVA( COF_VORIGIN ));
 		{
@@ -1149,7 +1152,7 @@ static qboolean COF_TrueIdle( const char *label )
 	return VR_IsIdleLabel( label ) && !Q_stristr( label, "sprint" ) && !Q_stristr( label, "fidget" );
 }
 
-static void COF_FreezeDualAnim( cl_entity_t *e )
+static void COF_FreezeDualAnim( cl_entity_t *e, qboolean remap )
 {
 	// the idle the game itself uses for the left weapon, remembered per model
 	static struct { const void *model; int idle; } known[8];
@@ -1200,7 +1203,7 @@ static void COF_FreezeDualAnim( cl_entity_t *e )
 
 		// Right after a save was loaded the game shows an idle that is not the one of the left hand (the knife is held the
 		// way of the right hand until the first attack). The idle that was learned after a real attack wins over it
-		if( COF_IdleLookup( key, label, sizeof( label )) && Q_stricmp( label, sd[seq].label ))
+		if( remap && COF_IdleLookup( key, label, sizeof( label )) && Q_stricmp( label, sd[seq].label ))
 		{
 			for( i = 0; i < hdr->numseq; i++ )
 			{
@@ -1327,8 +1330,22 @@ qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, c
 			e->model = dm;
 	}
 
-	COF_FreezeDualAnim( e );
-	drawn = R_StudioDrawDualEntity( e, modelname );
+	// (the animation the game picked is kept: the idle remembered from an earlier session is only for the game's own drawing)
+	COF_FreezeDualAnim( e, false );
+
+	// the game mirrors the left weapon only while the weapon of the player has the id 15 (see sub_1008C7E0 in client.dll)
+	{
+		qboolean mirror = true;
+
+		if( cof.curweapon && COF_Readable( cof.curweapon, sizeof( int * ), false ))
+		{
+			const byte *w = (const byte *)*cof.curweapon;
+
+			mirror = w && COF_Readable( w + 156, 4, false ) && *(const int *)( w + 156 ) == 15;
+		}
+
+		drawn = R_StudioDrawDualEntity( e, modelname, mirror );
+	}
 
 	memcpy( cof.ent_a, ea, sizeof( ea ));
 	memcpy( cof.ent_b, eb, sizeof( eb ));
@@ -1364,7 +1381,7 @@ qboolean VR_CofDrawDual( const float *origin, const float *pitch_yaw_roll )
 		memcpy( cof.ent_b, pose, sizeof( pose ));
 		wrote = true;
 
-		COF_FreezeDualAnim(( cl_entity_t * )((byte *)cof.ent_a - offsetof( cl_entity_t, origin )));
+		COF_FreezeDualAnim(( cl_entity_t * )((byte *)cof.ent_a - offsetof( cl_entity_t, origin )), true );
 	}
 
 	gEngfuncs.pfnDrawNormalTriangles();

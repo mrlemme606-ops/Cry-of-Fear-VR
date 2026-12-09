@@ -151,6 +151,7 @@ static qboolean r_dual_on;	// the left weapon of a dual wield is being drawn: it
 static char r_dual_name[64];
 static int r_dual_points;	// meshes of the left weapon that went through the engine's drawing (debug)
 static int r_dual_all;		// every mesh drawn while the left weapon is being drawn, whatever it was taken for (debug)
+static qboolean r_dual_flip;	// ... and mirrored
 static qboolean r_dual_self;	// this renderer is drawing the left weapon of a dual wield itself (R_StudioDrawDualEntity)
 
 // the same model, however its path is written (the game's name and the engine's can differ in the slashes or the folder)
@@ -2620,7 +2621,7 @@ static void R_StudioDrawPoints( void )
 	// inside. Remember that culling was switched off by this very code, so it is switched back on
 	if( glState.faceCull != GL_NONE || r_cull_flipped )
 	{
-		if( R_AllowFlipViewModel( RI.currententity ) || r_dual_self || ( r_vr_mirror && RI.currententity == tr.viewent ) || ( r_vr_lfist && RI.currententity == &vr_lhand_ent ))
+		if( R_AllowFlipViewModel( RI.currententity ) || ( r_dual_self && r_dual_flip ) || ( r_vr_mirror && RI.currententity == tr.viewent ) || ( r_vr_lfist && RI.currententity == &vr_lhand_ent ))
 		{
 			tr.fFlipViewModel = true;
 			GL_Cull( GL_NONE );
@@ -4509,7 +4510,7 @@ and R_StudioSetDualPose( true ) is on: the pose, the held idle, the hidden bones
 same code that draws the right hand's weapon.
 =================
 */
-qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname )
+qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean mirror )
 {
 	cl_entity_t *saved_ent = RI.currententity;
 	model_t *saved_model = RI.currentmodel, *dm;
@@ -4535,8 +4536,9 @@ qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname )
 	RI.currententity = e;
 	RI.currentmodel = dm;
 	tr.blend = 1.0f;
-	tr.fFlipViewModel = true;	// the game draws this weapon mirrored (a right hand's model in the left hand)
+	tr.fFlipViewModel = mirror;	// the game draws this weapon mirrored (a right hand's model in the left hand), but not every one
 
+	r_dual_flip = mirror;
 	r_dual_self = true;
 	R_StudioSetupTimings();
 	R_StudioDrawModelInternal( e, STUDIO_RENDER );
