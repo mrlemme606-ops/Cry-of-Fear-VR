@@ -1610,6 +1610,27 @@ static void R_StudioSetupSkin( studiohdr_t *ptexturehdr, int index )
 	if( m_fDoRemap ) ptexture = gEngfuncs.CL_GetRemapInfoForEntity( RI.currententity )->ptexture;
 	if( !ptexture ) ptexture = (mstudiotexture_t *)((byte *)ptexturehdr + ptexturehdr->textureindex); // fallback
 
+	// The left weapon of a dual wield, drawn by the game's own renderer: its sleeve is never drawn. The skin the game picks for each
+	// mesh is known here, so while the skin of the sleeve is set nothing is written to the screen
+	{
+		static qboolean masked;
+		qboolean hide = false;
+
+		if( r_dual_on && !r_dual_self && ptexture )
+		{
+			const char *tn = ptexture[index].name;
+
+			hide = Q_stristr( tn, "sleeve" ) || Q_stristr( tn, "slv" ) || VR_ViewModelMeshMode( index, tn ) == 1;
+		}
+
+		if( hide != masked )
+		{
+			pglColorMask( !hide, !hide, !hide, !hide );
+			pglDepthMask( !hide );
+			masked = hide;
+		}
+	}
+
 	if( r_lightmap->value && !r_fullbright->value )
 		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 	else GL_Bind( XASH_TEXTURE0, ptexture[index].index );
@@ -2599,7 +2620,7 @@ static void R_StudioDrawPoints( void )
 	// inside. Remember that culling was switched off by this very code, so it is switched back on
 	if( glState.faceCull != GL_NONE || r_cull_flipped )
 	{
-		if( R_AllowFlipViewModel( RI.currententity ) || ( r_vr_mirror && RI.currententity == tr.viewent ) || ( r_vr_lfist && RI.currententity == &vr_lhand_ent ))
+		if( R_AllowFlipViewModel( RI.currententity ) || r_dual_self || ( r_vr_mirror && RI.currententity == tr.viewent ) || ( r_vr_lfist && RI.currententity == &vr_lhand_ent ))
 		{
 			tr.fFlipViewModel = true;
 			GL_Cull( GL_NONE );
@@ -4514,7 +4535,7 @@ qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname )
 	RI.currententity = e;
 	RI.currentmodel = dm;
 	tr.blend = 1.0f;
-	tr.fFlipViewModel = false;
+	tr.fFlipViewModel = true;	// the game draws this weapon mirrored (a right hand's model in the left hand)
 
 	r_dual_self = true;
 	R_StudioSetupTimings();

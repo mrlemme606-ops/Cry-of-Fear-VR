@@ -298,7 +298,7 @@ static qboolean IN_VRKbdShown( void )
 static void IN_VRKbdRect( int *x0, int *y0, int *cell )
 {
 	int w = refState.width, h = refState.height;
-	int c = Q_min( w / 11, h / 4 );
+	int c = Q_min( w / 11, ( h * 28 / 100 ) / 4 );	// (never taller than the part of the window below the computer's picture)
 
 	*cell = c;
 	*x0 = 0;

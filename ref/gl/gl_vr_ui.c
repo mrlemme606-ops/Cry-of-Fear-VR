@@ -296,7 +296,7 @@ static void VR_UIScanContent( int w, int h )
 		}
 	}
 
-	// groups of blocks that are within two blocks of each other
+	// groups of blocks that are within three blocks of each other
 	memset( lab, 0, (size_t)cw * ch );
 
 	for( y = 0; y < ch; y++ )
@@ -322,9 +322,9 @@ static void VR_UIScanContent( int w, int h )
 				cx0 = Q_min( cx0, cx ); cx1 = Q_max( cx1, cx );
 				cy0 = Q_min( cy0, cy ); cy1 = Q_max( cy1, cy );
 
-				for( dy = -2; dy <= 2; dy++ )
+				for( dy = -3; dy <= 3; dy++ )
 				{
-					for( dx = -2; dx <= 2; dx++ )
+					for( dx = -3; dx <= 3; dx++ )
 					{
 						int nx = cx + dx, ny = cy + dy;
 
@@ -359,13 +359,16 @@ static void VR_UIScanContent( int w, int h )
 
 		for( n = 0; n < comp_n; n++ )
 		{
-			// a line of text (one or two blocks high) or a speck next to a real menu is not part of it
-			qboolean line = ( comp[n].y1 - comp[n].y0 ) <= 1;
+			// Only what is near the menu itself belongs to it (within six blocks of it, about 100 pixels: the next button, a caption).
+			// Anything farther away is not a part of it however big: bits of the HUD that fade in and out, subtitles, the game's cursor.
+			// They must never change the size of the menu
+			int gapx = Q_max( 0, Q_max( comp[n].x0 - x1, x0 - comp[n].x1 ));
+			int gapy = Q_max( 0, Q_max( comp[n].y0 - y1, y0 - comp[n].y1 ));
 
 			if( n == best )
 				continue;
 
-			if( comp[n].mass < 12 || comp[n].mass * 16 < comp[best].mass || ( line && comp[n].mass * 6 < comp[best].mass ))
+			if( gapx > 6 || gapy > 6 || comp[n].mass < 4 )
 				continue;
 
 			x0 = Q_min( x0, comp[n].x0 ); x1 = Q_max( x1, comp[n].x1 );
@@ -1069,7 +1072,7 @@ static void VR_UIKbdCapture( int w, int h )
 	if( !show_cv || show_cv->value < 0.5f || kb.failed || !VR_IsActive( ))
 		return;
 
-	c = Q_min( w / KB_COLS, h / KB_ROWS );
+	c = Q_min( w / KB_COLS, ( h * 28 / 100 ) / KB_ROWS );	// (the same as in_vr.c)
 	bw = c * KB_COLS;
 	bh = c * KB_ROWS;
 
