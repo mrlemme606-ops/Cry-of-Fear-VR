@@ -67,6 +67,7 @@ int VR_GetPvsOrigins( vec3_t out[3] );
 qboolean VR_TwoHandActive( void );
 qboolean VR_GripCutPlane( vec3_t n, vec3_t c );
 qboolean VR_DualCutPlane( vec3_t n, vec3_t c );
+float VR_DualMirrorForced( void );	// -1 = like the game, 0 = never, 1 = always
 qboolean VR_DualDebugWanted( void );
 float VR_DualWristCut( void );	// the arm of the left weapon is cut at the wrist of its model (-1 = off)	// the arm cut of the left weapon of a dual wield
 void VR_EndEventPose( qboolean was );

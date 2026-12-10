@@ -275,8 +275,9 @@ static CVAR_DEFINE_AUTO( vr_dual_debug, "0", 0, "1 = print once a second whether
 static CVAR_DEFINE_AUTO( vr_dual_cut, "5", FCVAR_ARCHIVE, "where the arm of the left hand weapon is cut off, in units behind the hand (saved with vr_weapon_save_left)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_nightstick, "16", FCVAR_ARCHIVE, "arm cut of a nightstick in the left hand, units behind the hand (the stick reaches far behind the grip). Tune live with vr_dual_cut, then vr_weapon_save_left" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_pitch, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: pitch degrees (saved with vr_weapon_save_left)" );
-static CVAR_DEFINE_AUTO( vr_dual_self, "1", FCVAR_ARCHIVE, "1 = the left weapon of a dual wield is drawn by this renderer (so its arm can be cut at the wrist, its sleeve hidden and its bones hidden: the same code that draws the right hand). 0 = the game draws it itself, with a clip plane (vr_dual_plane) as the only way to cut the arm" );
-static CVAR_DEFINE_AUTO( vr_dual_plane, "1", FCVAR_ARCHIVE, "only when vr_dual_self is 0: cut the arm of the left weapon with a clip plane around the whole draw (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw)" );
+static CVAR_DEFINE_AUTO( vr_dual_render, "1", FCVAR_ARCHIVE, "1 = the left weapon of a dual wield is drawn by this renderer (so its arm can be cut at the wrist, its sleeve hidden and its bones hidden: the same code that draws the right hand). 0 = the game draws it itself, with a clip plane (vr_dual_plane) as the only way to cut the arm" );
+static CVAR_DEFINE_AUTO( vr_dual_mirror, "-1", FCVAR_ARCHIVE, "mirroring of the left weapon when this renderer draws it: -1 = like the game decides, 0 = never, 1 = always (try the other value if a weapon is on the wrong side of the hand)" );
+static CVAR_DEFINE_AUTO( vr_dual_plane, "1", FCVAR_ARCHIVE, "only when vr_dual_render is 0: cut the arm of the left weapon with a clip plane around the whole draw (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw)" );
 static CVAR_DEFINE_AUTO( vr_dual_keep, "2.5", FCVAR_ARCHIVE, "how many units of the forearm of the left weapon stay in front of the cut at the wrist (the knitted cuff of the glove). 0 = cut right at the hand, larger = the cut moves back along the arm" );
 static CVAR_DEFINE_AUTO( vr_dual_wrist, "0", FCVAR_ARCHIVE, "the arm of the left weapon of a dual wield is cut at the WRIST of its model (everything of the arm before the hand, and the whole sleeve, is not drawn): how many units of the forearm stay in front of the cut. 0 = cut right at the hand. -1 = off, the arm is cut by the plane of vr_dual_cut, vr_dual_cut_pitch and vr_dual_cut_yaw instead (the sleeve is hidden either way)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_yaw, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: yaw degrees (saved with vr_weapon_save_left)" );
@@ -510,7 +511,8 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cut_yaw );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_wrist );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_keep );
-	gEngfuncs.Cvar_RegisterVariable( &vr_dual_self );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_render );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_mirror );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_plane );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_anim_play );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_anim_hold );
@@ -1870,6 +1872,11 @@ qboolean VR_GripCutPlane( vec3_t n, vec3_t c )
 // The plane behind which the arm of the left weapon of a dual wield is cut off (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw), in the
 // space the model's vertices are in while they are worked on (the weapon is drawn scaled around its hand, so the point is mapped back).
 // The arm is cut vertex by vertex with it (gl_studio.c), so it does not depend on which meshes or clip planes the draw goes through
+float VR_DualMirrorForced( void )
+{
+	return vr_dual_mirror.value < -0.5f ? -1.0f : ( vr_dual_mirror.value > 0.5f ? 1.0f : 0.0f );
+}
+
 qboolean VR_DualDebugWanted( void )
 {
 	return vr_dual_debug.value != 0.0f;
@@ -3232,7 +3239,7 @@ void VR_DrawDualWeapon( void )
 
 	// drawn by our own renderer: the arm is cut by its bones at the wrist (gl_studio.c). Otherwise (or if that is not possible) the
 	// game draws it, and the arm is cut by a clip plane around the whole draw
-	if( vr_dual_self.value != 0.0f )
+	if( vr_dual_render.value != 0.0f )
 	{
 		wrote = VR_CofDrawDualSelf( origin, vang, model );
 		drew_self = wrote;

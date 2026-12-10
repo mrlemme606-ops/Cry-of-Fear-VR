@@ -1302,53 +1302,57 @@ static void COF_FreezeDualAnim( cl_entity_t *e, qboolean remap )
 // draw that weapon at the left hand. In this mode the game does NOT use the view origin and angles for it: the weapon is a
 // whole entity inside client.dll, and its position comes from the game's own view calculation, once per frame. So the
 // entity's origin and angles are written here, right before it is drawn, and put back afterwards
-// The left weapon of a dual wield drawn by our own studio renderer (R_StudioDrawDualEntity) from the game's entity for it, with the
-// game's own drawing of it left out. The entity's pose is written for the length of the draw and put back after
+// The left weapon of a dual wield drawn by our own studio renderer (R_StudioDrawDualEntity). It is drawn from a COPY of the game's
+// entity for it, which is never given back: the game's entity is not touched, so nothing fights over its animation, and the
+// pose, the animation and the mirroring are decided here, in one place, every time
 qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, const char *modelname )
 {
 	qboolean drawn = false;
 #if defined( _WIN32 )
-	float ea[6], eb[6];
-	float pose[6] = { origin[0], origin[1], origin[2], -pitch_yaw_roll[0], pitch_yaw_roll[1], pitch_yaw_roll[2] };
-	cl_entity_t *e;
+	static cl_entity_t copy;
+	cl_entity_t *game;
+	model_t *dm;
+	qboolean mirror = true;
+	float forced = VR_DualMirrorForced();
 
 	if( !cof.ok || !cof.dual_ok || !cof.ent_ok || *cof.dualmode != 3 )
 		return false;
 
-	e = ( cl_entity_t * )((byte *)cof.ent_a - offsetof( cl_entity_t, origin ));
+	dm = gEngfuncs.Mod_ForName( modelname, false, true );
 
-	memcpy( ea, cof.ent_a, sizeof( ea ));
-	memcpy( eb, cof.ent_b, sizeof( eb ));
-	memcpy( cof.ent_a, pose, sizeof( pose ));
-	memcpy( cof.ent_b, pose, sizeof( pose ));
+	if( !dm || dm->type != mod_studio )
+		return false;
 
-	// (the model is set first: the idle of the game is found from it)
-	{
-		model_t *dm = gEngfuncs.Mod_ForName( modelname, false, true );
+	game = ( cl_entity_t * )((byte *)cof.ent_a - offsetof( cl_entity_t, origin ));
 
-		if( dm && dm->type == mod_studio )
-			e->model = dm;
-	}
+	if( !COF_Readable( game, sizeof( cl_entity_t ), false ))
+		return false;
 
-	// (the animation the game picked is kept: the idle remembered from an earlier session is only for the game's own drawing)
-	COF_FreezeDualAnim( e, false );
+	memcpy( &copy, game, sizeof( copy ));
+	copy.model = dm;
+
+	// the pose (the game does the same: the entity of the left weapon is put at the view origin, turned by the view angles)
+	VectorCopy( origin, copy.origin );
+	VectorCopy( origin, copy.curstate.origin );
+	VectorCopy( origin, copy.prevstate.origin );
+	copy.angles[0] = copy.curstate.angles[0] = copy.prevstate.angles[0] = -pitch_yaw_roll[0];
+	copy.angles[1] = copy.curstate.angles[1] = copy.prevstate.angles[1] = pitch_yaw_roll[1];
+	copy.angles[2] = copy.curstate.angles[2] = copy.prevstate.angles[2] = pitch_yaw_roll[2];
+
+	// the animation: an attack plays as the game has it, everything else is the idle of the left hand (held on its first frame)
+	COF_FreezeDualAnim( &copy, true );
 
 	// the game mirrors the left weapon only while the weapon of the player has the id 15 (see sub_1008C7E0 in client.dll)
+	if( forced >= 0.0f )
+		mirror = forced > 0.5f;
+	else if( cof.curweapon && COF_Readable( cof.curweapon, sizeof( int * ), false ))
 	{
-		qboolean mirror = true;
+		const byte *w = (const byte *)*cof.curweapon;
 
-		if( cof.curweapon && COF_Readable( cof.curweapon, sizeof( int * ), false ))
-		{
-			const byte *w = (const byte *)*cof.curweapon;
-
-			mirror = w && COF_Readable( w + 156, 4, false ) && *(const int *)( w + 156 ) == 15;
-		}
-
-		drawn = R_StudioDrawDualEntity( e, modelname, mirror );
+		mirror = w && COF_Readable( w + 156, 4, false ) && *(const int *)( w + 156 ) == 15;
 	}
 
-	memcpy( cof.ent_a, ea, sizeof( ea ));
-	memcpy( cof.ent_b, eb, sizeof( eb ));
+	drawn = R_StudioDrawDualEntity( &copy, modelname, mirror );
 #endif
 	return drawn;
 }
