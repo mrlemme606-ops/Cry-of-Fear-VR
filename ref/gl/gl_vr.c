@@ -3241,6 +3241,15 @@ void VR_DrawDualWeapon( void )
 	// game draws it, and the arm is cut by a clip plane around the whole draw
 	if( vr_dual_render.value != 0.0f )
 	{
+		// The game's own drawing of the left weapon runs first, with nothing written to the screen. It is not only a drawing: the game
+		// keeps its weapons going in there (muzzle flashes, the flare, the click of the flashlight), for BOTH hands, and without it
+		// they stop working while a weapon is dual wielded. Then this renderer draws the weapon that is seen
+		pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+		pglDepthMask( GL_FALSE );
+		VR_CofDrawDual( origin, vang );
+		pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+		pglDepthMask( GL_TRUE );
+
 		wrote = VR_CofDrawDualSelf( origin, vang, model );
 		drew_self = wrote;
 	}
