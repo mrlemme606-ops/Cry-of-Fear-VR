@@ -151,6 +151,7 @@ static qboolean r_dual_on;	// the left weapon of a dual wield is being drawn: it
 static char r_dual_name[64];
 static int r_dual_points;	// meshes of the left weapon that went through the engine's drawing (debug)
 static int r_dual_all;		// every mesh drawn while the left weapon is being drawn, whatever it was taken for (debug)
+static qboolean r_dual_playing;	// ... an attack of it is playing
 static qboolean r_dual_flip;	// ... and mirrored
 static qboolean r_dual_self;	// this renderer is drawing the left weapon of a dual wield itself (R_StudioDrawDualEntity)
 
@@ -3731,6 +3732,16 @@ static int R_StudioDrawModel( int flags )
 		VR_SetDualPass( true );
 
 		// only shooting plays on the left weapon; idle, draw, melee and reload hold the first idle pose
+		if( r_dual_self )
+		{
+			// (drawn by this renderer: the animation was settled by the caller, the idle of the LEFT hand is already set)
+			if( !r_dual_playing )
+			{
+				RI.currententity->curstate.frame = 0.0f;
+				g_studio.interpolate = false;
+			}
+		}
+		else
 		{
 			studiohdr_t *dh = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, RI.currententity->model );
 			int seq = RI.currententity->curstate.sequence;
@@ -4510,7 +4521,7 @@ and R_StudioSetDualPose( true ) is on: the pose, the held idle, the hidden bones
 same code that draws the right hand's weapon.
 =================
 */
-qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean mirror )
+qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean mirror, qboolean playing )
 {
 	cl_entity_t *saved_ent = RI.currententity;
 	model_t *saved_model = RI.currentmodel, *dm;
@@ -4539,6 +4550,7 @@ qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean
 	tr.fFlipViewModel = mirror;	// the game draws this weapon mirrored (a right hand's model in the left hand), but not every one
 
 	r_dual_flip = mirror;
+	r_dual_playing = playing;
 	r_dual_self = true;
 	R_StudioSetupTimings();
 	R_StudioDrawModelInternal( e, STUDIO_RENDER );

@@ -1302,6 +1302,92 @@ static void COF_FreezeDualAnim( cl_entity_t *e, qboolean remap )
 // draw that weapon at the left hand. In this mode the game does NOT use the view origin and angles for it: the weapon is a
 // whole entity inside client.dll, and its position comes from the game's own view calculation, once per frame. So the
 // entity's origin and angles are written here, right before it is drawn, and put back afterwards
+// The animation of the left weapon when this renderer draws it. An attack plays the way the game has it. Everything else is the
+// idle of the LEFT hand, on its first frame, which is told here, never learned (and never written to the saved list): the built-in
+// idle of the weapon, else the one in the saved list, else the one that looks like a dual one. Returns true while an attack plays
+static qboolean COF_SelfAnim( cl_entity_t *e )
+{
+	static const struct { const char *key, *label; } defaults[] =
+	{
+		{ "v_p345", "idletest" }, { "v_glock", "idle1" }, { "v_switchblade", "p2idle" }, { "v_branch", "idle_onehand" },
+	};
+	studiohdr_t *hdr;
+	mstudioseqdesc_t *sd;
+	char key[48], label[40];
+	int i, seq = e->curstate.sequence, idle = -1;
+
+	if( !e->model || e->model->type != mod_studio )
+		return false;
+
+	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, e->model );
+
+	if( !hdr || hdr->numseq <= 0 )
+		return false;
+
+	sd = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex );
+
+	if( seq >= 0 && seq < hdr->numseq && VR_DualAnimPlays( sd[seq].label ))
+	{
+		// (an earlier hold set the rate to 0; the shot must run)
+		if( e->curstate.framerate <= 0.0f )
+			e->curstate.framerate = 1.0f;
+
+		return true;
+	}
+
+	COF_ModelKey( e->model->name, key, sizeof( key ));
+
+	for( i = 0; i < (int)( sizeof( defaults ) / sizeof( defaults[0] )); i++ )
+	{
+		if( !Q_stricmp( key, defaults[i].key ))
+		{
+			Q_strncpy( label, defaults[i].label, sizeof( label ));
+			goto found_label;
+		}
+	}
+
+	if( !COF_IdleLookup( key, label, sizeof( label )))
+		label[0] = 0;
+
+found_label:
+	if( label[0] )
+	{
+		for( i = 0; i < hdr->numseq; i++ )
+		{
+			if( !Q_stricmp( sd[i].label, label ))
+			{
+				idle = i;
+				break;
+			}
+		}
+	}
+
+	if( idle < 0 )
+	{
+		for( i = 0; i < hdr->numseq; i++ )
+		{
+			if( !COF_TrueIdle( sd[i].label ))
+				continue;
+
+			if( Q_stristr( sd[i].label, "test" ) || Q_stristr( sd[i].label, "dual" ) || Q_stristr( sd[i].label, "left" ) || Q_stristr( sd[i].label, "onehand" ) || Q_stristr( sd[i].label, "p2" ))
+			{
+				idle = i;
+				break;
+			}
+
+			if( idle < 0 )
+				idle = i;
+		}
+	}
+
+	if( idle >= 0 )
+		e->curstate.sequence = idle;
+
+	e->curstate.frame = 0.0f;
+	e->curstate.framerate = 0.0f;
+	return false;
+}
+
 // The left weapon of a dual wield drawn by our own studio renderer (R_StudioDrawDualEntity). It is drawn from a COPY of the game's
 // entity for it, which is never given back: the game's entity is not touched, so nothing fights over its animation, and the
 // pose, the animation and the mirroring are decided here, in one place, every time
@@ -1312,7 +1398,7 @@ qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, c
 	static cl_entity_t copy;
 	cl_entity_t *game;
 	model_t *dm;
-	qboolean mirror = true;
+	qboolean mirror = true, playing;
 	float forced = VR_DualMirrorForced();
 
 	if( !cof.ok || !cof.dual_ok || !cof.ent_ok || *cof.dualmode != 3 )
@@ -1340,7 +1426,7 @@ qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, c
 	copy.angles[2] = copy.curstate.angles[2] = copy.prevstate.angles[2] = pitch_yaw_roll[2];
 
 	// the animation: an attack plays as the game has it, everything else is the idle of the left hand (held on its first frame)
-	COF_FreezeDualAnim( &copy, true );
+	playing = COF_SelfAnim( &copy );
 
 	// the game mirrors the left weapon only while the weapon of the player has the id 15 (see sub_1008C7E0 in client.dll)
 	if( forced >= 0.0f )
@@ -1352,7 +1438,7 @@ qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, c
 		mirror = w && COF_Readable( w + 156, 4, false ) && *(const int *)( w + 156 ) == 15;
 	}
 
-	drawn = R_StudioDrawDualEntity( &copy, modelname, mirror );
+	drawn = R_StudioDrawDualEntity( &copy, modelname, mirror, playing );
 #endif
 	return drawn;
 }
