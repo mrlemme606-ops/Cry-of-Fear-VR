@@ -4151,7 +4151,9 @@ static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 	// The weapon in the left hand of a dual wield follows the same animation rules as the one in the right hand: only shooting
 	// and reloading play, everything else (draw, idle, the knife being opened...) holds the first idle pose. Without this the
 	// left weapon showed whatever animation the game had running, for instance after a save was loaded
-	if( R_StudioIsDualEntity( ) && e->model && e->model->type == mod_studio && FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+	// (not when R_StudioDrawDualEntity draws it: the caller has set the idle of the LEFT hand, and this would put the first idle of the
+	// model over it, the one of the right hand)
+	if( !r_dual_self && R_StudioIsDualEntity( ) && e->model && e->model->type == mod_studio && FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
 	{
 		studiohdr_t *dh = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, e->model );
 		int saved_seq = e->curstate.sequence;
