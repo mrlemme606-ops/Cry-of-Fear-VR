@@ -1244,13 +1244,14 @@ void VR_UIUpdate( void )
 	HmdMatrix34_t panel;
 	Texture_t tex;
 	float fx, fz, len, head_yaw, diff, dist, zx, zz, pw, ph;
-	qboolean cutscene = false;
+	qboolean cutscene = false, covered_black = false;
 	int w = gpGlobals->width, h = gpGlobals->height;
 
 	VR_UIProbe();
 
 	// the floating keyboard comes out of the window first: it is not part of what the menu shows (and is not looked at for the zoom)
 	VR_UIKbdCapture( w, h );
+	covered_black = VR_UIWindowCovered();
 	VR_KeyWindowAlpha();
 
 	// no 3D picture this frame (the intro videos, the Xash menu, loading): the panel with the window is all there is,
@@ -1466,6 +1467,10 @@ void VR_UIUpdate( void )
 		if( !allow ) allow = gEngfuncs.pfnGetCvarPointer( "vr_ui_cutscene" );
 
 		cutscene = cut && cut->value > 0.5f && ( !allow || allow->value > 0.5f );
+
+		// (a black screen with a text on it, like the monologue at the start of a new game, is shown: the text is all there is)
+		if( covered_black )
+			cutscene = false;
 	}
 
 	ui.overlay->SetOverlayAlpha( ui.handle, cutscene ? 0.0f : vr_ui_alpha.value );

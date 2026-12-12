@@ -2433,4 +2433,10 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 		cmd->viewangles[YAW] = cl.viewangles[YAW] + aim_rel;
 		cmd->viewangles[PITCH] = bound( -89.0f, aim_pitch, 89.0f );
 	}
+
+	// On a ladder the game climbs along where you LOOK: forward is up only when you face the ladder and look up, which is why it
+	// worked from below and not from above, and not with the hand pointing down. Looking straight up makes forward always up and back
+	// always down, whichever way you stand (what the hand aims at does not matter on a ladder)
+	if( on_ladder )
+		cmd->viewangles[PITCH] = -89.0f;
 }

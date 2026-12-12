@@ -112,6 +112,7 @@ void VR_ViewModelClip( qboolean on );
 qboolean VR_NoScenePrepare( void );
 void VR_UIProbe( void );
 void VR_KeyWindowAlpha( void );
+qboolean VR_UIWindowCovered( void );
 void VR_UITrace( const char *what );
 void VR_SetSceneLoop( qboolean on );
 qboolean VR_ClearColorWanted( void );

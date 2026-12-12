@@ -282,7 +282,7 @@ static CVAR_DEFINE_AUTO( vr_dual_keep, "2.5", FCVAR_ARCHIVE, "how many units of 
 static CVAR_DEFINE_AUTO( vr_dual_wrist, "0", FCVAR_ARCHIVE, "the arm of the left weapon of a dual wield is cut at the WRIST of its model (everything of the arm before the hand, and the whole sleeve, is not drawn): how many units of the forearm stay in front of the cut. 0 = cut right at the hand. -1 = off, the arm is cut by the plane of vr_dual_cut, vr_dual_cut_pitch and vr_dual_cut_yaw instead (the sleeve is hidden either way)" );
 static CVAR_DEFINE_AUTO( vr_dual_cut_yaw, "0", FCVAR_ARCHIVE, "tilt of the left weapon's arm cut: yaw degrees (saved with vr_weapon_save_left)" );
 static CVAR_DEFINE_AUTO( vr_ui_key, "1", FCVAR_ARCHIVE, "the window is the floating UI. If something of the game covers all of it with opaque black (it did while dual wielding), black counts as see-through. 0 = never, 1 = only when the window is covered, 2 = always" );
-static CVAR_DEFINE_AUTO( vr_ui_key_gain, "1.5", FCVAR_ARCHIVE, "how solid the UI is drawn when the black cover is removed (1 = like on black, higher = brighter on the world)" );
+static CVAR_DEFINE_AUTO( vr_ui_key_boost, "1", FCVAR_ARCHIVE, "how solid the UI is drawn when the black cover is removed (1 = like on black, higher = brighter on the world)" );
 static CVAR_DEFINE_AUTO( vr_ui_trace, "0", 0, "1 = print which 2D draw step turns the middle of the window into opaque black (to find what draws the black cover)" );
 static CVAR_DEFINE_AUTO( vr_cut_follow, "0", FCVAR_ARCHIVE, "1 = the cut of the arm follows the wrist of the weapon model through its animations (shotgun slide, reloading); 0 = fixed to the controller" );
 static CVAR_DEFINE_AUTO( vr_cut_bone, "r_wr", FCVAR_ARCHIVE, "wrist bone of the right hand's weapon model that the arm cut follows (part of the name, separated by +). vr_vm_dump_tex 2 lists the bones" );
@@ -522,7 +522,7 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_follow );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cut_follow );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_key );
-	gEngfuncs.Cvar_RegisterVariable( &vr_ui_key_gain );
+	gEngfuncs.Cvar_RegisterVariable( &vr_ui_key_boost );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_trace );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cut_bone );
 	gEngfuncs.Cvar_RegisterVariable( &vr_lh_cut_bone );
@@ -3029,6 +3029,12 @@ void VR_UITrace( const char *what )
 	frame_marker++;
 }
 
+// is the whole window covered with opaque black right now (a black screen with a text on it)? Looked at before the black is keyed out
+qboolean VR_UIWindowCovered( void )
+{
+	return VR_WindowCovered();
+}
+
 void VR_KeyWindowAlpha( void )
 {
 	int w = gpGlobals->width, h = gpGlobals->height;
@@ -3088,7 +3094,7 @@ void VR_KeyWindowAlpha( void )
 		pglGetIntegerv( 0x8B8D, &saved_prog );	// GL_CURRENT_PROGRAM
 		pglUseProgramObjectARB( key.prog );
 		pglUniform1iARB( key.u_win, 0 );
-		pglUniform1fARB( key.u_gain, bound( 1.0f, vr_ui_key_gain.value, 4.0f ));
+		pglUniform1fARB( key.u_gain, bound( 1.0f, vr_ui_key_boost.value, 4.0f ));
 
 		pglBegin( GL_QUADS );
 		pglTexCoord2f( 0.0f, 0.0f ); pglVertex2f( 0.0f, 0.0f );
