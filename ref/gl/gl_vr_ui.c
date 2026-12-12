@@ -1244,7 +1244,7 @@ void VR_UIUpdate( void )
 	HmdMatrix34_t panel;
 	Texture_t tex;
 	float fx, fz, len, head_yaw, diff, dist, zx, zz, pw, ph;
-	qboolean cutscene = false, covered_black = false;
+	qboolean cutscene = false, covered_black = false, intro_map = false;
 	int w = gpGlobals->width, h = gpGlobals->height;
 
 	VR_UIProbe();
@@ -1468,13 +1468,17 @@ void VR_UIUpdate( void )
 
 		cutscene = cut && cut->value > 0.5f && ( !allow || allow->value > 0.5f );
 
-		// (a black screen with a text on it, like the monologue at the start of a new game, is shown: the text is all there is)
-		if( covered_black )
+		// The text of the monologue at the start of a new game is shown (only on the maps listed here, for now c_intro: the rest of the
+		// game keeps what it always did)
+		intro_map = WORLDMODEL && Q_stristr( WORLDMODEL->name, "c_intro" ) != NULL;
+
+		if( covered_black && intro_map )
 			cutscene = false;
 
 		// Anything the game writes into the window during a cutscene (the monologue, subtitles) is shown: the window is looked at every
 		// few frames, and when there is something in it the panel stays visible for a while, scaled up to it
-		if( cutscene )
+		// (only on the maps listed here, for now c_intro: the rest of the game keeps what it always did)
+		if( cutscene && intro_map )
 		{
 			static int cs_wait;
 			static double cs_hold;

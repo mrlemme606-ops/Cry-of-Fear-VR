@@ -53,6 +53,7 @@ static CVAR_DEFINE_AUTO( vr_in_qs_x, "0", 0, "(internal) where the selector open
 static CVAR_DEFINE_AUTO( vr_in_qs_y, "0", 0, "(internal) where the selector opened, y" );
 static CVAR_DEFINE_AUTO( vr_in_qs_z, "0", 0, "(internal) where the selector opened, z" );
 static CVAR_DEFINE_AUTO( vr_in_qs_yaw, "0", 0, "(internal) body yaw while the selector is open" );
+static CVAR_DEFINE_AUTO( vr_in_ladder_anim, "", 0, "(internal) the animation the ladder climb of the game plays now" );
 static CVAR_DEFINE_AUTO( vr_in_ladder, "0", 0, "(internal) the game is running its scripted ladder climb (the renderer reads it from the game: its camera entity is a ladder animation)" );
 static CVAR_DEFINE_AUTO( vr_in_kb_show, "0", 0, "(internal) the keyboard of the computer is drawn into the bottom left of the window (the renderer floats it in front of you)" );
 static CVAR_DEFINE_AUTO( vr_in_kb_rkey, "-1", 0, "(internal) the key the right hand points at on the floating keyboard (row * 11 + column, -2 = between keys, -1 = none)" );
@@ -657,6 +658,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_ui_lhit );
 	Cvar_RegisterVariable( &vr_in_ui_lkbd );
 	Cvar_RegisterVariable( &vr_in_ladder );
+	Cvar_RegisterVariable( &vr_in_ladder_anim );
 	Cvar_RegisterVariable( &vr_in_kb_show );
 	Cvar_RegisterVariable( &vr_in_kb_rkey );
 	Cvar_RegisterVariable( &vr_in_kb_lkey );
@@ -2042,6 +2044,9 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 			Con_Printf( "VR move: movetype %d, flags 0x%x, ground entity %d (%s), it moves at %.0f units/s -> %s%s\n",
 				clgame.pmove->movetype, clgame.pmove->flags, g, gname, plat_speed,
 				on_boat ? "boat/train (keys)" : "normal walking", on_ladder ? ", ladder" : "" );
+
+			if( vr_in_ladder.value > 0.5f )
+				Con_Printf( "VR ladder: the climb plays '%s', stick up/down %.2f, keys held: forward %d back %d\n", vr_in_ladder_anim.string, vr_in_move_fwd.value, vr_dir_down[0], vr_dir_down[1] );
 		}
 	}
 
