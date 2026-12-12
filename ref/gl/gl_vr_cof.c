@@ -72,6 +72,7 @@ static CVAR_DEFINE_AUTO( vr_cof_prepass, "0", 0, "1 = still honour vr_eye_prepas
 #define COF_DLIGHT_KEY		0x104CC574u
 #define COF_FN_DLIGHTALLOC	0x1005C0F0u
 #define COF_SECONDARY		0x10556B48u	// HUD_DrawNormalTriangles draws the secondary view models (goggles, dual weapon...) when this is set
+#define COF_LADDERCAM		0x10542BC0u	// pointer to the camera entity the game has set with its ViewEntity message (0 = none; the ladder climb is one)
 #define COF_CURWEAPON		0x1018D578u	// pointer to the weapon of the player; its id (at +156) 15 = the left weapon is drawn mirrored
 #define COF_DUAL_NAME		0x10545870u	// char[64] model of the weapon in the left hand (DualWield message)
 #define COF_DUAL_MODE		0x105458B0u	// 3 = a weapon model
@@ -993,6 +994,43 @@ static qboolean COF_DualModelInner( char *out, int size )
 	}
 
 	return false;
+#else
+	return false;
+#endif
+}
+
+// Is the scripted ladder climb of the game running? Its camera entity (the game's own ViewEntity message, cleared by "finishladder") plays
+// a ladder_climb animation; the climb goes up or down with the forward or back button, which the player is frozen for
+qboolean VR_CofLadderActive( void )
+{
+#if defined( _WIN32 )
+	cl_entity_t * const *slot;
+	const cl_entity_t *e;
+	studiohdr_t *hdr;
+	mstudioseqdesc_t *sd;
+	int seq;
+
+	if( !cof.ok )
+		return false;
+
+	slot = ( cl_entity_t * const * )( cof.base + COF_RVA( COF_LADDERCAM ));
+
+	if( !COF_Readable( slot, sizeof( *slot ), false ) || !*slot )
+		return false;
+
+	e = *slot;
+
+	if( !COF_Readable( e, sizeof( cl_entity_t ), false ) || !e->model || e->model->type != mod_studio )
+		return false;
+
+	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, e->model );
+	seq = e->curstate.sequence;
+
+	if( !hdr || seq < 0 || seq >= hdr->numseq )
+		return false;
+
+	sd = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex );
+	return Q_stristr( sd[seq].label, "climb" ) != NULL;
 #else
 	return false;
 #endif

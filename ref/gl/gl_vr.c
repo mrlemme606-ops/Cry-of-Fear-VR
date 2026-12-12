@@ -1183,6 +1183,9 @@ static void VR_PublishUI( void )
 
 	static cvar_t *menu_var;
 
+	// the scripted ladder climb of the game is running: the engine presses forward and back by the stick then (in_vr.c)
+	gEngfuncs.Cvar_SetValue( "vr_in_ladder", VR_CofLadderActive() ? 1.0f : 0.0f );
+
 	if( !menu_var )
 		menu_var = gEngfuncs.pfnGetCvarPointer( "vr_in_menu" );
 

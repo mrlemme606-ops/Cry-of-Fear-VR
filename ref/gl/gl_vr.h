@@ -38,6 +38,7 @@ qboolean VR_CofActive( void );		// client.dll found, checked and the re-arm is s
 qboolean VR_CofFrameArmed( void );	// this frame's eye passes are being re-armed
 qboolean VR_CofKeepPrepass( void );
 qboolean VR_CofDualModel( char *out, int size );
+qboolean VR_CofLadderActive( void );
 qboolean VR_CofDualRaw( void );
 qboolean VR_CofSlotName( int slot, char *out, size_t size );
 qboolean VR_CofDrawDual( const float *origin, const float *pitch_yaw_roll );

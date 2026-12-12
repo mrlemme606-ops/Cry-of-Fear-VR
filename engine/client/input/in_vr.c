@@ -53,6 +53,7 @@ static CVAR_DEFINE_AUTO( vr_in_qs_x, "0", 0, "(internal) where the selector open
 static CVAR_DEFINE_AUTO( vr_in_qs_y, "0", 0, "(internal) where the selector opened, y" );
 static CVAR_DEFINE_AUTO( vr_in_qs_z, "0", 0, "(internal) where the selector opened, z" );
 static CVAR_DEFINE_AUTO( vr_in_qs_yaw, "0", 0, "(internal) body yaw while the selector is open" );
+static CVAR_DEFINE_AUTO( vr_in_ladder, "0", 0, "(internal) the game is running its scripted ladder climb (the renderer reads it from the game: its camera entity is a ladder animation)" );
 static CVAR_DEFINE_AUTO( vr_in_kb_show, "0", 0, "(internal) the keyboard of the computer is drawn into the bottom left of the window (the renderer floats it in front of you)" );
 static CVAR_DEFINE_AUTO( vr_in_kb_rkey, "-1", 0, "(internal) the key the right hand points at on the floating keyboard (row * 11 + column, -2 = between keys, -1 = none)" );
 static CVAR_DEFINE_AUTO( vr_in_kb_lkey, "-1", 0, "(internal) the key the left hand points at on the floating keyboard" );
@@ -655,6 +656,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_ui_hit );
 	Cvar_RegisterVariable( &vr_in_ui_lhit );
 	Cvar_RegisterVariable( &vr_in_ui_lkbd );
+	Cvar_RegisterVariable( &vr_in_ladder );
 	Cvar_RegisterVariable( &vr_in_kb_show );
 	Cvar_RegisterVariable( &vr_in_kb_rkey );
 	Cvar_RegisterVariable( &vr_in_kb_lkey );
@@ -1962,7 +1964,9 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 	}
 
 	// ladders only react to real key presses, so use the keys there
-	on_ladder = clgame.pmove && clgame.pmove->movetype == MOVETYPE_FLY;
+	// (the ladders of this game are a scripted climb: the player is frozen and the up and down of the animation is whether
+	// forward or back is held. The renderer tells when that climb runs, vr_in_ladder, from the game's own state)
+	on_ladder = ( clgame.pmove && clgame.pmove->movetype == MOVETYPE_FLY ) || vr_in_ladder.value > 0.5f;
 
 	if( vr_debug_move.value && clgame.pmove && clgame.pmove->movetype != vr_last_movetype )
 	{
@@ -2434,9 +2438,4 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 		cmd->viewangles[PITCH] = bound( -89.0f, aim_pitch, 89.0f );
 	}
 
-	// On a ladder the game climbs along where you LOOK: forward is up only when you face the ladder and look up, which is why it
-	// worked from below and not from above, and not with the hand pointing down. Looking straight up makes forward always up and back
-	// always down, whichever way you stand (what the hand aims at does not matter on a ladder)
-	if( on_ladder )
-		cmd->viewangles[PITCH] = -89.0f;
 }
