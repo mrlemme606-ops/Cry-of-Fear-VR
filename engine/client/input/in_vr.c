@@ -1968,6 +1968,14 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 	// forward or back is held. The renderer tells when that climb runs, vr_in_ladder, from the game's own state)
 	on_ladder = ( clgame.pmove && clgame.pmove->movetype == MOVETYPE_FLY ) || vr_in_ladder.value > 0.5f;
 
+	// On the scripted climb the stick is NOT "walk where I look": up on the stick is up the ladder, down is down, whichever way the head
+	// or the hand points (rotated by where you look, a push down the ladder could turn into sideways, and then no key was pressed)
+	if( vr_in_ladder.value > 0.5f )
+	{
+		fwd = vr_in_move_fwd.value;
+		side = 0.0f;
+	}
+
 	if( vr_debug_move.value && clgame.pmove && clgame.pmove->movetype != vr_last_movetype )
 	{
 		vr_last_movetype = clgame.pmove->movetype;

@@ -879,8 +879,8 @@ void VR_ReloadTick( void )
 		{
 			rl.twohand = true;
 
-			// the sleeve rustles when the left hand takes hold (nothing when it lets go)
-			gEngfuncs.Cbuf_AddText( "play weapons/sleeve_generic3.wav\n" );
+			// a grab sound when the left hand takes hold (nothing when it lets go)
+			gEngfuncs.Cbuf_AddText( "play weapons/sledgehammer/sledgehammer_grab.wav\n" );
 
 			// the left hand feels the gun: one short, light pulse
 			gEngfuncs.Cvar_SetValue( "vr_in_haptic_len", 900.0f );

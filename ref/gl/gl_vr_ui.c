@@ -1471,6 +1471,41 @@ void VR_UIUpdate( void )
 		// (a black screen with a text on it, like the monologue at the start of a new game, is shown: the text is all there is)
 		if( covered_black )
 			cutscene = false;
+
+		// Anything the game writes into the window during a cutscene (the monologue, subtitles) is shown: the window is looked at every
+		// few frames, and when there is something in it the panel stays visible for a while, scaled up to it
+		if( cutscene )
+		{
+			static int cs_wait;
+			static double cs_hold;
+			static float cs_crop[4];
+			double now = gp_host ? gp_host->realtime : 0.0;
+
+			if( ++cs_wait >= 4 )
+			{
+				cs_wait = 0;
+				VR_UIScanContent( w, h );
+
+				if( ui.found )
+				{
+					float bw = ui.box[1] - ui.box[0], bh = ui.box[3] - ui.box[2];
+					float sz = bound( 0.4f, ( Q_max( bw, bh ) + 0.05f ) * 1.04f, 1.0f );
+					float cx = ( ui.box[0] + ui.box[1] ) * 0.5f, cy = ( ui.box[2] + ui.box[3] ) * 0.5f;
+
+					cs_crop[0] = bound( 0.0f, cx - sz * 0.5f, 1.0f - sz );
+					cs_crop[1] = cs_crop[0] + sz;
+					cs_crop[2] = bound( 0.0f, cy - sz * 0.5f, 1.0f - sz );
+					cs_crop[3] = cs_crop[2] + sz;
+					cs_hold = now + 1.0;
+				}
+			}
+
+			if( now < cs_hold )
+			{
+				cutscene = false;
+				ui.u0 = cs_crop[0]; ui.u1 = cs_crop[1]; ui.v0 = cs_crop[2]; ui.v1 = cs_crop[3];
+			}
+		}
 	}
 
 	ui.overlay->SetOverlayAlpha( ui.handle, cutscene ? 0.0f : vr_ui_alpha.value );
