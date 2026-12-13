@@ -38,6 +38,7 @@ static CVAR_DEFINE_AUTO( vr_in_stick_y, "0", 0, "(internal) right stick up/down,
 static CVAR_DEFINE_AUTO( vr_in_head_yaw, "0", 0, "(internal) head yaw relative to the body, degrees" );
 static CVAR_DEFINE_AUTO( vr_in_head_pitch, "0", 0, "(internal) head pitch, degrees (positive = down)" );
 static CVAR_DEFINE_AUTO( vr_in_hand_valid, "0", 0, "(internal) right hand is tracked" );
+static CVAR_DEFINE_AUTO( vr_wheelchair_aim, "1", FCVAR_ARCHIVE, "1 = the wheelchair Browning shoots from your right hand along where it points. 2 = also print the shots. 0 = the game's own aim (the way the chair faces)" );
 static CVAR_DEFINE_AUTO( vr_in_hand_yaw, "0", 0, "(internal) aim yaw toward the right hand's target, relative to the body" );
 static CVAR_DEFINE_AUTO( vr_in_hand_pitch, "0", 0, "(internal) aim pitch toward the right hand's target" );
 static CVAR_DEFINE_AUTO( vr_in_ui_hit, "0", 0, "(internal) the right hand points at the UI panel" );
@@ -630,11 +631,70 @@ void IN_VRClientCmd( const char *cmd )
 		kbd_comp_open = false;
 }
 
+/*
+===============
+IN_VRRewriteCmd
+
+The wheelchair Browning (the best ending). The game's client does not shoot it along the view you send: when you press attack it
+tells the server two things, as commands: "wheelchairfire1 x y z" (where the bullet starts) and "wheelchairendvec x y z" (where it
+ends). The client works both out from the way the wheelchair faces plus the (limited) mouse look, which has nothing to do with the
+headset or the hand, so in VR every shot flew where the chair looks and never hit Simon. The server (hl.dll, the Browning's fire
+function) then traces from the first point to the second and nothing else, so the two commands are replaced here with the hand's
+ray: from the right hand to the point the hand ray hits (the point the cross and laser show).
+===============
+*/
+const char *IN_VRRewriteCmd( const char *cmd, char *out, size_t size )
+{
+	vec3_t org, dir, target, end;
+	qboolean fire1, endvec;
+	float len;
+
+	if( !cmd || vr_wheelchair_aim.value <= 0.0f )
+		return cmd;
+
+	fire1 = !Q_strnicmp( cmd, "wheelchairfire1 ", 16 );
+	endvec = !Q_strnicmp( cmd, "wheelchairendvec ", 17 );
+
+	if( !fire1 && !endvec )
+		return cmd;
+
+	if( !IN_VRGetRay( org, dir ))
+		return cmd;
+
+	// the point the hand ray hits (or far along it), the same point the aiming of every other weapon uses
+	VectorSet( target, vr_in_hit_x.value, vr_in_hit_y.value, vr_in_hit_z.value );
+	VectorSubtract( target, org, dir );
+	len = VectorLength( dir );
+
+	if( len < 1.0f )
+	{
+		// the hand ray hit right at the hand: use the way the hand points
+		IN_VRGetRay( org, dir );
+		len = VectorLength( dir );
+
+		if( len < 0.001f )
+			return cmd;
+	}
+
+	VectorScale( dir, 1.0f / len, dir );
+	VectorMA( org, 4096.0f, dir, end );
+
+	if( fire1 )
+		Q_snprintf( out, size, "wheelchairfire1 %i %i %i", (int)org[0], (int)org[1], (int)org[2] );
+	else Q_snprintf( out, size, "wheelchairendvec %i %i %i", (int)end[0], (int)end[1], (int)end[2] );
+
+	if( vr_wheelchair_aim.value >= 2.0f )
+		Con_Printf( "VR wheelchair shot: game sent '%s', hand sends '%s'\n", cmd, out );
+
+	return out;
+}
+
 void IN_VRInit( void )
 {
 	int i;
 
 	Cvar_RegisterVariable( &vr_in_active );
+	Cvar_RegisterVariable( &vr_wheelchair_aim );
 	Cvar_RegisterVariable( &vr_sound_debug );
 	Cvar_RegisterVariable( &vr_in_kbd );
 	Cvar_RegisterVariable( &vr_in_kbd_chars );

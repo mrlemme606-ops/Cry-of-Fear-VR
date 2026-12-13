@@ -22,6 +22,7 @@ GNU General Public License for more details.
 #include "common.h"
 
 extern void IN_VRClientCmd( const char *cmd );
+extern const char *IN_VRRewriteCmd( const char *cmd, char *out, size_t size );
 #include "client.h"
 #include "const.h"
 #include "triangleapi.h"
@@ -1796,10 +1797,13 @@ pfnServerCmd
 */
 static int GAME_EXPORT pfnServerCmd( const char *szCmdString )
 {
+	char vrcmd[96];
+
 	if( COM_StringEmptyOrNULL( szCmdString ))
 		return 0;
 
 	IN_VRClientCmd( szCmdString );
+	szCmdString = IN_VRRewriteCmd( szCmdString, vrcmd, sizeof( vrcmd ));
 
 	// Cry of Fear: the original GoldSrc engine handles the client's tape-recorder save
 	// request ("savehack cofsave1" .. "savehack cofsave5") itself. Without this, it falls
@@ -1844,10 +1848,13 @@ pfnClientCmd
 */
 static int GAME_EXPORT pfnClientCmd( const char *szCmdString )
 {
+	char vrcmd[96];
+
 	if( COM_StringEmptyOrNULL( szCmdString ))
 		return 0;
 
 	IN_VRClientCmd( szCmdString );
+	szCmdString = IN_VRRewriteCmd( szCmdString, vrcmd, sizeof( vrcmd ));
 
 	if( cls.initialized )
 	{
