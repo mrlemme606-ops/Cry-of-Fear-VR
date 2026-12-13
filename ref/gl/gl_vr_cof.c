@@ -1001,6 +1001,35 @@ static qboolean COF_DualModelInner( char *out, int size )
 
 // Is the scripted ladder climb of the game running? Its camera entity (the game's own ViewEntity message, cleared by "finishladder") plays
 // a ladder_climb animation; the climb goes up or down with the forward or back button, which the player is frozen for
+// for vr_debug_move: what the game's ladder camera entity is
+void VR_CofLadderInfo( char *out, size_t size )
+{
+	out[0] = 0;
+#if defined( _WIN32 )
+	{
+		cl_entity_t * const *slot;
+		const cl_entity_t *e;
+
+		if( !cof.ok )
+			return;
+
+		slot = ( cl_entity_t * const * )( cof.base + COF_RVA( COF_LADDERCAM ));
+
+		if( !COF_Readable( slot, sizeof( *slot ), false ) || !*slot )
+			return;
+
+		e = *slot;
+
+		if( !COF_Readable( e, sizeof( cl_entity_t ), false ))
+			return;
+
+		Q_snprintf( out, size, "camera entity %d '%s' at %.0f %.0f %.0f, effects 0x%x, rendermode %d, renderamt %d, scale %.2f, framerate %.2f",
+			e->index, e->model ? e->model->name : "(no model)", e->origin[0], e->origin[1], e->origin[2], e->curstate.effects,
+			e->curstate.rendermode, e->curstate.renderamt, e->curstate.scale, e->curstate.framerate );
+	}
+#endif
+}
+
 qboolean VR_CofLadderActive( char *anim, size_t size )
 {
 #if defined( _WIN32 )

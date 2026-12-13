@@ -150,6 +150,7 @@ static qboolean r_dual_hooked;	// the model being drawn is the left weapon of a 
 static qboolean r_dual_on;	// the left weapon of a dual wield is being drawn: it is placed at the left hand
 static char r_dual_name[64];
 static int r_dual_points;	// meshes of the left weapon that went through the engine's drawing (debug)
+static int r_cam_draws;	// draws of the ladder camera model (debug)
 static int r_dual_all;		// every mesh drawn while the left weapon is being drawn, whatever it was taken for (debug)
 static qboolean r_dual_playing;	// ... an attack of it is playing
 static qboolean r_dual_flip;	// ... and mirrored
@@ -4089,6 +4090,14 @@ void R_StudioSetDualPose( qboolean on, const char *model, const float *origin, c
 	r_dual_angles[2] = vang[2];
 }
 
+int R_StudioCamDraws( void )
+{
+	int n = r_cam_draws;
+
+	r_cam_draws = 0;
+	return n;
+}
+
 int R_StudioDualAll( void )
 {
 	int n = r_dual_all;
@@ -4127,6 +4136,9 @@ static void R_StudioDrawModelInternal2( cl_entity_t *e, int flags );
 
 static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 {
+	if( e && e->model && ( Q_stristr( e->model->name, "death_scene" ) || Q_stristr( e->model->name, "ladder" )))
+		r_cam_draws++;
+
 	// The weapon in the left hand of a dual wield follows the same animation rules as the one in the right hand: only shooting
 	// and reloading play, everything else (draw, idle, the knife being opened...) holds the first idle pose. Without this the
 	// left weapon showed whatever animation the game had running, for instance after a save was loaded

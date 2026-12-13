@@ -1197,6 +1197,30 @@ static void VR_PublishUI( void )
 			Q_strncpy( last_anim, anim, sizeof( last_anim ));
 			gEngfuncs.Cvar_Set( "vr_in_ladder_anim", anim );
 		}
+
+		// (and where it is, who sees it and how often it was drawn, twice a second while vr_debug_move is on)
+		if( on )
+		{
+			static cvar_t *dbg;
+			static double next;
+			static int draws;
+			double now = gp_host ? gp_host->realtime : 0.0;
+
+			if( !dbg ) dbg = gEngfuncs.pfnGetCvarPointer( "vr_debug_move" );
+
+			draws += R_StudioCamDraws();
+
+			if( dbg && dbg->value && now >= next )
+			{
+				char info[256], full[400];
+
+				next = now + 0.5;
+				VR_CofLadderInfo( info, sizeof( info ));
+				Q_snprintf( full, sizeof( full ), "%s | you see it from %.0f %.0f %.0f, drawn %d times", info, RI.vieworg[0], RI.vieworg[1], RI.vieworg[2], draws );
+				draws = 0;
+				gEngfuncs.Cvar_Set( "vr_in_ladder_info", full );
+			}
+		}
 	}
 
 	if( !menu_var )

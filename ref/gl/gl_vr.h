@@ -39,6 +39,7 @@ qboolean VR_CofFrameArmed( void );	// this frame's eye passes are being re-armed
 qboolean VR_CofKeepPrepass( void );
 qboolean VR_CofDualModel( char *out, int size );
 qboolean VR_CofLadderActive( char *anim, size_t size );
+void VR_CofLadderInfo( char *out, size_t size );
 qboolean VR_CofDualRaw( void );
 qboolean VR_CofSlotName( int slot, char *out, size_t size );
 qboolean VR_CofDrawDual( const float *origin, const float *pitch_yaw_roll );
@@ -159,6 +160,7 @@ void R_StudioSetDualPose( qboolean on, const char *model, const float *origin, c
 int R_StudioDualHits( void );
 int R_StudioDualPoints( void );
 int R_StudioDualAll( void );
+int R_StudioCamDraws( void );
 qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean mirror, qboolean playing );
 void VR_ReloadTick( void );
 void VR_ReloadSetGunPose( const vec3_t origin, const vec3_t angles, float scale );
