@@ -129,6 +129,7 @@ typedef struct
 CVAR_DEFINE_AUTO( r_studio_sort_textures, "0", FCVAR_GLCONFIG, "change draw order for additive meshes" );
 CVAR_DEFINE_AUTO( r_studio_drawelements, "1", FCVAR_GLCONFIG, "use glDrawElements for studiomodels" );
 CVAR_DEFINE_AUTO( r_studio_builtin_renderer, "0", 0, "use built-in studio model renderer instead of the one provided by client library (debugging)" );
+CVAR_DEFINE_AUTO( vr_fullbright_white, "1", FCVAR_ARCHIVE, "1 = glowing model parts (the phone screen, sights) always draw plain white, whatever coloured light is around. 0 = old tinted look. 2 = also print the light colour of the viewmodel (debug)" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -1438,6 +1439,20 @@ static void R_StudioSetupLighting( alight_t *plight )
 	}
 
 	VectorCopy( plight->color, g_studio.lightcolor );
+
+	// vr_fullbright_white 2: show what colour the map's light gives the held weapon (a glowing part used to take this colour)
+	if( vr_fullbright_white.value == 2.0f && RI.currententity != NULL && ( RI.currententity == tr.viewent || RI.currententity == &vr_lhand_ent ))
+	{
+		static double nextprint;
+
+		if( g_studio.time >= nextprint )
+		{
+			nextprint = g_studio.time + 0.5;
+			gEngfuncs.Con_Printf( "VR light on %s: colour %.2f %.2f %.2f ambient %.0f shade %.0f, %d entity lights\n",
+				RI.currententity == tr.viewent ? "right weapon" : "left hand", plight->color[0], plight->color[1], plight->color[2],
+				plight->ambientlight, plight->shadelight, g_studio.numlocallights );
+		}
+	}
 }
 
 /*
@@ -1559,6 +1574,14 @@ static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *
 	float	*lv = (float *)g_studio.lightvalues[ptricmds[1]];
 
 	color[3] = tr.blend * 255;
+
+	// a glowing part shines by itself: the map's lights and the entity lights around it add no colour to it
+	if( vr_fullbright_white.value && FBitSet( g_nFaceFlags, STUDIO_NF_FULLBRIGHT ))
+	{
+		VectorScale( lv, 255.0f, color );
+		return;
+	}
+
 	R_LightLambert( g_studio.lightpos[ptricmds[0]], pstudionorms[ptricmds[1]], lv, color );
 }
 
@@ -2578,7 +2601,11 @@ static void R_StudioDrawPoints( void )
 
 				if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
 					R_StudioSetupChrome( g_studio.chrome[k], *pnormbone, (float *)pstudionorms );
-				VectorScale( g_studio.lightcolor, lv_tmp, g_studio.lightvalues[k] );
+				// the colour of the light at the entity's position (the hue of the map's lights, normalised) must not tint a glowing
+				// part: Cry of Fear draws those as plain grey/white, but in VR the hand moves through coloured lights
+				if( vr_fullbright_white.value && FBitSet( g_nFaceFlags, STUDIO_NF_FULLBRIGHT ))
+					VectorSet( g_studio.lightvalues[k], lv_tmp, lv_tmp, lv_tmp );
+				else VectorScale( g_studio.lightcolor, lv_tmp, g_studio.lightvalues[k] );
 			}
 		}
 	}
