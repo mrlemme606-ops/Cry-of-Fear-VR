@@ -332,7 +332,10 @@ static qboolean R_StudioComputeBBox( vec3_t bbox[8] )
 		if( bbox ) VectorCopy( p2, bbox[i] );
 	}
 
-	if( !bbox && R_CullModel( e, studio_mins, studio_maxs ))
+	// The ladder camera of the game is never culled. The view of the game, and the sounds and steps of the climb, come from this model while
+	// it is drawn (its eye attachment and its events); if it is outside of what the headset sees (the head looks away from it), the view
+	// of the game stopped following the climb and it was silent, and then the climb ended by itself
+	if( !bbox && !( e && e->model && Q_stristr( e->model->name, "ladder_climb" )) && R_CullModel( e, studio_mins, studio_maxs ))
 		return false; // model culled
 	return true; // visible
 }

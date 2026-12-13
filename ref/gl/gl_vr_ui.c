@@ -1299,7 +1299,9 @@ void VR_UIUpdate( void )
 	// which kind of menu is open decides how the panel is shown
 	{
 		static cvar_t *c_menu, *c_ours, *c_main, *c_con;
-		qboolean in_menu, ours, mainmenu, console, active, opaque;
+		qboolean in_menu, ours, mainmenu, console, active, opaque, mm;
+		static float mm_root[4];	// what the first screen of the main menu looked like
+		static qboolean mm_root_valid;
 		float want[4] = { 0.0f, 1.0f, 0.0f, 1.0f };	// the part of the window to show: u0 u1 and v0 v1 (v from the TOP, as OpenVR counts it)
 
 		if( !c_menu ) c_menu = gEngfuncs.pfnGetCvarPointer( "vr_in_menu" );
@@ -1315,8 +1317,14 @@ void VR_UIUpdate( void )
 		active = in_menu && !ours && !console && !mainmenu;
 		opaque = vr_ui_opaque.value && active;
 
-		if( !active )
+		// The screens that the main menu opens (new game, the difficulty, load game) are scaled up like the menus of the game; the main
+		// menu itself stays as it is. The first screen the main menu shows is remembered, and anything that looks different from it is
+		// such a screen; back at the first one, it is scaled down again
+		mm = in_menu && !ours && !console && mainmenu;
+
+		if( !active && !mm )
 		{
+			mm_root_valid = false;
 			ui.found = false;
 			ui.first = true;	// (the first picture of the next menu is looked at, and taken, at once)
 			ui.active_frames = 0;
@@ -1349,6 +1357,20 @@ void VR_UIUpdate( void )
 				want[1] = x0 + sz;
 				want[2] = y0;
 				want[3] = y0 + sz;
+
+				if( mm )
+				{
+					if( !mm_root_valid )
+					{
+						memcpy( mm_root, ui.box, sizeof( mm_root ));
+						mm_root_valid = true;
+					}
+
+					if( Q_max( Q_max( fabs( ui.box[0] - mm_root[0] ), fabs( ui.box[1] - mm_root[1] )), Q_max( fabs( ui.box[2] - mm_root[2] ), fabs( ui.box[3] - mm_root[3] ))) < 0.12f )
+					{
+						want[0] = 0.0f; want[1] = 1.0f; want[2] = 0.0f; want[3] = 1.0f;
+					}
+				}
 			}
 			else if( !ui.first )
 			{
@@ -1365,7 +1387,7 @@ void VR_UIUpdate( void )
 			float dmax = Q_max( Q_max( fabs( want[0] - ui.u0 ), fabs( want[1] - ui.u1 )), Q_max( fabs( want[2] - ui.v0 ), fabs( want[3] - ui.v1 )));
 			qboolean outside = want[0] < ui.u0 - 0.03f || want[1] > ui.u1 + 0.03f || want[2] < ui.v0 - 0.03f || want[3] > ui.v1 + 0.03f;
 
-			if( !active || ui.u1 <= ui.u0 || ui.v1 <= ui.v0 || ( ui.first && ui.found ) || dmax > 0.12f || ( outside && dmax > 0.03f ))
+			if(( !active && !mm ) || ui.u1 <= ui.u0 || ui.v1 <= ui.v0 || ( ui.first && ui.found ) || dmax > 0.12f || ( outside && dmax > 0.03f ))
 			{
 				ui.u0 = want[0]; ui.u1 = want[1]; ui.v0 = want[2]; ui.v1 = want[3];
 
