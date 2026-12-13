@@ -51,18 +51,6 @@ Basic controls:
 - Phone flashlight, flare and lantern lights.
 - Health and ammo displayed on your left hand.
 
-## Known issues
-
-**Lighting**
-- The glow of the phone flashlight can flicker or change colour (yellow, orange, green, etc.).
-
-**Visuals**
-- Notes and some UI elements can be small and hard to read.
-
-**Hardware**
-- Only tested on a Quest 2 through SteamVR. Other headsets and controllers are untested. (feel free to report results)
-- Windows only.
-
 ## Disclaimers
 
 - This is an **unofficial, fan-made, non-commercial** project. It is **not affiliated with, endorsed by, or supported by** the Cry of Fear developers or any rights holder.
