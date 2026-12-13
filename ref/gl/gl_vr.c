@@ -1216,7 +1216,7 @@ static void VR_PublishUI( void )
 
 				next = now + 0.5;
 				VR_CofLadderInfo( info, sizeof( info ));
-				Q_snprintf( full, sizeof( full ), "%s | you see it from %.0f %.0f %.0f, drawn %d times", info, RI.vieworg[0], RI.vieworg[1], RI.vieworg[2], draws );
+				Q_snprintf( full, sizeof( full ), "%s | you see it from %.0f %.0f %.0f, drawn %d times", info, vr.head_game[0], vr.head_game[1], vr.head_game[2], draws );
 				draws = 0;
 				gEngfuncs.Cvar_Set( "vr_in_ladder_info", full );
 			}
