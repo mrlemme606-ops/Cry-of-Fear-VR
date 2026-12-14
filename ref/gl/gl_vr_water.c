@@ -22,6 +22,7 @@ static CVAR_DEFINE_AUTO( vr_water, "0", FCVAR_ARCHIVE, "0 = the game's own water
 static CVAR_DEFINE_AUTO( vr_water_strength, "0.75", FCVAR_ARCHIVE, "how much of the water is the reflection (0..1)" );
 static CVAR_DEFINE_AUTO( vr_water_ripple, "0.02", FCVAR_ARCHIVE, "how much the ripples distort the reflection" );
 static CVAR_DEFINE_AUTO( vr_water_res, "0.5", FCVAR_ARCHIVE, "size of the reflection picture compared to the eye (0.25..1). Smaller is faster" );
+static CVAR_DEFINE_AUTO( vr_water_real, "1", FCVAR_ARCHIVE, "1 = the game's own water shows a real reflection: the scene is drawn a second time from the mirror image of each eye and the water shader reads that picture, so the water reflects the world around you, also what you are not looking at (needs vr_sym_proj 1, vr_cof_waterworld 1 and the new cgshaders/water_fp.cg). 0 = the reflection is made of the picture on the screen only" );
 static CVAR_DEFINE_AUTO( vr_water_debug, "0", 0, "1 = print what the water code is doing once a second" );
 
 #define WATER_MAX_CAND	8
@@ -49,6 +50,9 @@ static struct
 	qboolean	prog_tried, prog_ok;
 	int		noise;
 
+	qboolean	real_pass;		// this mirrored pass is for the game's water shader (vr_water_real)
+	qboolean	refl_ready;		// and its picture is in the shader's texture
+	int		refl_w, refl_h;
 	qboolean	cg_overridden;
 	float		cg_orig;
 
@@ -158,11 +162,18 @@ void VR_WaterInit( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_water_ripple );
 	gEngfuncs.Cvar_RegisterVariable( &vr_water_res );
 	gEngfuncs.Cvar_RegisterVariable( &vr_water_debug );
+	gEngfuncs.Cvar_RegisterVariable( &vr_water_real );
 }
 
 static qboolean Water_Wanted( void )
 {
 	return vr_water.value != 0.0f && VR_SymProjActive();
+}
+
+// the mirrored picture is made for the game's own water shader
+static qboolean Water_RealWanted( void )
+{
+	return vr_water_real.value != 0.0f && VR_SymProjActive();
 }
 
 // the game's own water effect is only switched off while this one works
@@ -227,6 +238,8 @@ void VR_WaterFrameStart( void )
 {
 	int i, best = -1;
 
+	water.refl_ready = false;
+
 	if( Water_Wanted() && !water.prog_tried )
 		Water_BuildProgram();
 
@@ -270,8 +283,23 @@ qboolean VR_WaterSetupPass( int eye, const ref_viewpass_t *eyepass, ref_viewpass
 {
 	int w, h;
 	float res = bound( 0.25f, vr_water_res.value, 1.0f );
+	qboolean real = false;
 
-	if( !water.valid || !water.prog_ok || !Water_Wanted( ))
+	water.refl_ready = false;
+	water.real_pass = false;
+
+	if( Water_RealWanted() && VR_CofWaterRealReady( ))
+	{
+		// for the game's own water: the water the game draws under this eye (its height, from the game's own water entities)
+		float z;
+
+		if( !VR_CofWaterPlane( eyepass->vieworigin, &z ))
+			return false;
+
+		water.z = z;
+		real = true;
+	}
+	else if( !water.valid || !water.prog_ok || !Water_Wanted( ))
 		return false;
 
 	if( eyepass->vieworigin[2] < water.z + 2.0f )
@@ -290,10 +318,18 @@ qboolean VR_WaterSetupPass( int eye, const ref_viewpass_t *eyepass, ref_viewpass
 	out->viewangles[ROLL] = -eyepass->viewangles[ROLL];
 
 	VectorCopy( eyepass->vieworigin, water.eye_org );
-	water.pass_w = Q_max( 64, (int)( w * res ));
-	water.pass_h = Q_max( 64, (int)( h * res ));
+	water.pass_w = bound( 64, (int)( w * res ), 1024 );
+	water.pass_h = bound( 64, (int)( h * res ), 1024 );
 	water.eye = eye & 1;
 	water.in_pass = true;
+
+	if( real )
+	{
+		// the game's own water effect must not run inside the mirrored picture (it would put a water on the reflection)
+		water.real_pass = true;
+		Water_ApplyGameWater( true );
+	}
+
 	return true;
 }
 
@@ -333,6 +369,27 @@ void VR_WaterEndPass( void )
 
 	water.in_pass = false;
 	pglDisable( GL_CLIP_PLANE0 );
+
+	// for the game's own water: the picture goes into the texture its shader reads
+	if( water.real_pass )
+	{
+		water.real_pass = false;
+		Water_ApplyGameWater( false );
+		water.refl_w = w;
+		water.refl_h = h;
+		water.refl_ready = VR_CofWaterReflCopy( w, h );
+		water.passes++;
+
+		if( vr_water_debug.value && gp_cl && gp_cl->time >= water.next_print )
+		{
+			gEngfuncs.Con_Printf( "VR water (real reflection): eye %d, picture %dx%d at water height %.1f, %s, %d pictures in the last second\n",
+				e, w, h, water.z, water.refl_ready ? "in the water shader's texture" : "COPY FAILED", water.passes );
+			water.passes = 0;
+			water.next_print = gp_cl->time + 1.0;
+		}
+
+		return;
+	}
 
 	if( !water.tex[e] || water.tex_w[e] != w || water.tex_h[e] != h )
 	{
@@ -407,4 +464,15 @@ void VR_WaterEnd( void )
 	glState.currentTextures[2] = -1;
 	glState.currentTexturesIndex[2] = -1;
 	GL_SelectTexture( saved );
+}
+
+// the mirrored picture of the eye that is being drawn now, if it was made and is in the water shader's texture
+qboolean VR_WaterReflInfo( int *w, int *h )
+{
+	if( !water.refl_ready || water.in_pass || water.eye != ( VR_CurrentEye() & 1 ))
+		return false;
+
+	*w = water.refl_w;
+	*h = water.refl_h;
+	return true;
 }
