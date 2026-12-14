@@ -51,7 +51,9 @@ static CVAR_DEFINE_AUTO( vr_dual_idle_list, "v_p345=idletest+v_glock=idle1+v_swi
 static CVAR_DEFINE_AUTO( vr_cof_watercomp, "1", FCVAR_ARCHIVE, "the game's own water reflection is a copy of the picture shifted 'up' on the screen. 1 = shift towards the real up of the world (stable when you tilt your head), -1 = the other way round, 0 = shift along the screen like the flat game" );
 static CVAR_DEFINE_AUTO( vr_cof_waterscale, "0.5", FCVAR_ARCHIVE, "how far the game's water reflection is shifted (1 = like the flat game)" );
 static CVAR_DEFINE_AUTO( vr_cof_waterworld, "1", FCVAR_ARCHIVE, "1 = the game's water reflection samples, for every water pixel, the world point a fixed height straight above it (needs the new cgshaders/water_fp.cg), so it stays put in the world however you move your head. 0 = the plain screen shift" );
-static CVAR_DEFINE_AUTO( vr_cof_waterheight, "10", FCVAR_ARCHIVE, "how many world units above the water the reflection reaches where the ripples are strongest (with vr_cof_waterworld 1)" );
+static CVAR_DEFINE_AUTO( vr_cof_waterheight, "24", FCVAR_ARCHIVE, "water close to you shows the point this many world units straight above it (the dock, the boat), with vr_cof_waterworld 1" );
+static CVAR_DEFINE_AUTO( vr_cof_watermirror, "250", FCVAR_ARCHIVE, "water further away than this many world units is a true mirror of the world (the far shore, the sky); between this and twice this it blends from the close look" );
+static CVAR_DEFINE_AUTO( vr_cof_waterripple, "0.02", FCVAR_ARCHIVE, "how much the ripples wobble the reflection (size of the picture, with vr_cof_waterworld 1)" );
 static CVAR_DEFINE_AUTO( vr_cof_prepass, "0", 0, "1 = still honour vr_eye_prepass while the client.dll re-arm is working (normally not needed)" );
 
 #if defined( _WIN32 )
@@ -698,24 +700,26 @@ static void COF_FitScreenSize( int w, int h )
 
 // The game's water shader (cgshaders/water_fp.cg) normally looks up the finished picture a fixed distance "up the screen" from
 // every water pixel. A fixed distance on the screen is a different height in the world depending on how far away the water
-// pixel is and where you look, so the reflection slid around with your head. The new shader instead looks up the point of the
-// world that is a fixed height straight above the water pixel, which is the same point wherever you stand and look, so the
-// reflection belongs to the world. It needs the view for that: it is handed over in the texture the shader has on unit 1
-// ("Identity", which the old shader never used), three RGBA float texels:
+// pixel is and where you look, so the reflection slid around with your head. The new shader works from the direction of the
+// view ray instead: far water is a true mirror (it shows the world in the direction of the ray mirrored about the water, which is
+// the same direction in the world wherever you stand and however you turn), water close to you shows the point a fixed height
+// straight above it. It needs the view for that: it is handed over in the texture the shader has on unit 1 ("Identity", which
+// the old shader never used), four RGBA float texels:
 //   0: z of the view's forward, right and up axis, marker (7777 = valid)
 //   1: tangent of the view ray at the screen's left edge and its change per texture u, same for the bottom edge and v
-//   2: height of the reflection, eye height above the water, 1 / (change per u), 1 / (change per v)
+//   2: height of the close reflection, eye height above the water, 1 / (change per u), 1 / (change per v)
+//   3: ripple size, distance where the mirror starts, size of the picture in u and v
 // Anything missing (old shader, no water, eye under the water) leaves the marker at 0 and the shader does the old screen shift.
 #define COF_GL_RGBA32F		0x8814
 #define COF_GL_TEXTURE_WIDTH	0x1000
-#define COF_WDATA_TEXELS	3
+#define COF_WDATA_TEXELS	4
 
-static void COF_WaterUpload( const float *params12 )
+static void COF_WaterUpload( const float *params16 )
 {
 	GLuint id;
 	GLint old = 0, wdt = 0;
-	float zero[12] = { 0 };
-	const float *data = params12 ? params12 : zero;
+	float zero[16] = { 0 };
+	const float *data = params16 ? params16 : zero;
 
 	if( cof.waterw_failed || !cof.waterobj || !COF_Readable( cof.waterobj, 48, false ))
 		return;
@@ -750,14 +754,14 @@ static void COF_WaterUpload( const float *params12 )
 		return;
 	}
 
-	cof.waterw_on = ( params12 != NULL );
+	cof.waterw_on = ( params16 != NULL );
 }
 
 // after R_SetupGL of every picture: hand the water shader this picture's view
 void VR_CofWaterParams( void )
 {
 	vec3_t f, r, u;
-	float tl, tr_, tb, tt, texw, texh, rx, ry, eh, wz, best = 1e30f, d[12];
+	float tl, tr_, tb, tt, texw, texh, rx, ry, eh, wz, best = 1e30f, d[16];
 	const cl_entity_t *e;
 	qboolean found = false;
 	unsigned int i, n;
@@ -839,6 +843,10 @@ void VR_CofWaterParams( void )
 	d[9] = eh;
 	d[10] = 1.0f / d[5];
 	d[11] = 1.0f / d[7];
+	d[12] = bound( 0.0f, vr_cof_waterripple.value, 0.2f );
+	d[13] = bound( 20.0f, vr_cof_watermirror.value, 5000.0f );
+	d[14] = rx;
+	d[15] = ry;
 
 	COF_WaterUpload( d );
 	return;
@@ -998,8 +1006,8 @@ static void VR_CofStatus_f( void )
 		*cof.arm, *cof.inner, *cof.skycount, cof.s_arm, cof.s_inner, cof.s_skycount );
 	gEngfuncs.Con_Printf( "  screen effect size: patch %s, writable object %s, window size %d x %d, the game's screen size now %d x %d\n",
 		cof.scr_ok ? "possible" : "NOT possible", cof.water_wr ? "yes" : "NO", cof.s_scr[0], cof.s_scr[1], cof.scr_ok ? cof.scrsize[0] : 0, cof.scr_ok ? cof.scrsize[1] : 0 );
-	gEngfuncs.Con_Printf( "  water in the world: %s%s, last water height %.1f, eye above it %.1f\n", vr_cof_waterworld.value ? "on" : "off",
-		cof.waterw_failed ? " (the data texture could not be made)" : "", cof.waterw_z, cof.waterw_h );
+	gEngfuncs.Con_Printf( "  water in the world (vr_cof_waterworld): %s, view data given to the shader this frame: %s%s, last water height %.1f, eye above it %.1f\n",
+		vr_cof_waterworld.value ? "on" : "off", cof.waterw_on ? "yes" : "no", cof.waterw_failed ? " (the data texture could not be made)" : "", cof.waterw_z, cof.waterw_h );
 	if( cof.water_wr )
 		gEngfuncs.Con_Printf( "  screen effect textures: %.0f x %.0f, ready flag %d, grown by me %s, gave up %s\n", cof.waterobj[3], cof.waterobj[4],
 			(int)*((const byte *)cof.waterobj + 9), cof.big_told_w ? "yes" : "no", cof.big_failed ? "YES" : "no" );
@@ -1748,6 +1756,8 @@ void VR_CofInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterscale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterworld );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterheight );
+	gEngfuncs.Cvar_RegisterVariable( &vr_cof_watermirror );
+	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterripple );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_depth );
 	gEngfuncs.Cmd_AddCommand( "vr_light_dump", VR_CofLightDump_f, "list the game's active lights (to tune phone / flashlight / flare / lantern lights)" );
 	gEngfuncs.Cmd_AddCommand( "vr_cof_status", VR_CofStatus_f, "show whether the game's client.dll renderer is being kept in step with the VR eyes" );
