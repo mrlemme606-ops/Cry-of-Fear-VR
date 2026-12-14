@@ -54,6 +54,7 @@ qboolean vr_dual_hide_game_copy( void );
 qboolean vr_dual_hide_any( void );
 const char *VR_CurrentWeaponModel( void );
 void VR_CofEndFrame( void );
+void VR_CofWaterParams( void );
 void VR_ProbeStage( const char *stage );
 void VR_ProbeFrameEnd( void );
 void VR_CofAfterPass( void );

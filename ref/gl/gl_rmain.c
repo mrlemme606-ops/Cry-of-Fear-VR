@@ -1114,6 +1114,7 @@ void R_RenderScene( void )
 	VR_CofBeforePass( RI.frustum.planes, RI.rvp.vieworigin, RI.rvp.viewangles );	// no-op unless a VR frame with Cry of Fear's client.dll
 	R_SetupFrame();
 	R_SetupGL( true );
+	VR_CofWaterParams();	// the game's water shader gets this picture's view (no-op unless a VR frame with Cry of Fear's client.dll)
 	VR_ProbeStage( "after SetupGL" );
 	R_Clear( ~0 );
 

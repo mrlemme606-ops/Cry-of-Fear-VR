@@ -50,6 +50,8 @@ static CVAR_DEFINE_AUTO( vr_dual_grace, "4", FCVAR_ARCHIVE, "seconds the left we
 static CVAR_DEFINE_AUTO( vr_dual_idle_list, "v_p345=idletest+v_glock=idle1+v_switchblade=p2idle+v_branch=idle_onehand", FCVAR_ARCHIVE, "the idle animation the game uses for each weapon in the left hand (learned while you play): weapon=animation+weapon=animation" );
 static CVAR_DEFINE_AUTO( vr_cof_watercomp, "1", FCVAR_ARCHIVE, "the game's own water reflection is a copy of the picture shifted 'up' on the screen. 1 = shift towards the real up of the world (stable when you tilt your head), -1 = the other way round, 0 = shift along the screen like the flat game" );
 static CVAR_DEFINE_AUTO( vr_cof_waterscale, "0.5", FCVAR_ARCHIVE, "how far the game's water reflection is shifted (1 = like the flat game)" );
+static CVAR_DEFINE_AUTO( vr_cof_waterworld, "1", FCVAR_ARCHIVE, "1 = the game's water reflection samples, for every water pixel, the world point a fixed height straight above it (needs the new cgshaders/water_fp.cg), so it stays put in the world however you move your head. 0 = the plain screen shift" );
+static CVAR_DEFINE_AUTO( vr_cof_waterheight, "10", FCVAR_ARCHIVE, "how many world units above the water the reflection reaches where the ripples are strongest (with vr_cof_waterworld 1)" );
 static CVAR_DEFINE_AUTO( vr_cof_prepass, "0", 0, "1 = still honour vr_eye_prepass while the client.dll re-arm is working (normally not needed)" );
 
 #if defined( _WIN32 )
@@ -104,6 +106,8 @@ static struct
 	const float	*waterobj;
 	float		water_orig[4];
 	qboolean	water_ok, water_patched;
+	qboolean	waterw_on, waterw_failed;	// the per pixel water data texture: it holds data of a pass / could not be made
+	float		waterw_z, waterw_h;		// last water plane height and eye height above it (status)
 	float		water_dir[2];
 	volatile int	*secondary;
 	char		*dualname;
@@ -692,6 +696,158 @@ static void COF_FitScreenSize( int w, int h )
 	gEngfuncs.Con_Printf( "VR: the game's screen effects were grown from %.0fx%.0f to %.0fx%.0f for the %dx%d picture\n", texw, texh, cof.waterobj[3], cof.waterobj[4], w, h );
 }
 
+// The game's water shader (cgshaders/water_fp.cg) normally looks up the finished picture a fixed distance "up the screen" from
+// every water pixel. A fixed distance on the screen is a different height in the world depending on how far away the water
+// pixel is and where you look, so the reflection slid around with your head. The new shader instead looks up the point of the
+// world that is a fixed height straight above the water pixel, which is the same point wherever you stand and look, so the
+// reflection belongs to the world. It needs the view for that: it is handed over in the texture the shader has on unit 1
+// ("Identity", which the old shader never used), three RGBA float texels:
+//   0: z of the view's forward, right and up axis, marker (7777 = valid)
+//   1: tangent of the view ray at the screen's left edge and its change per texture u, same for the bottom edge and v
+//   2: height of the reflection, eye height above the water, 1 / (change per u), 1 / (change per v)
+// Anything missing (old shader, no water, eye under the water) leaves the marker at 0 and the shader does the old screen shift.
+#define COF_GL_RGBA32F		0x8814
+#define COF_GL_TEXTURE_WIDTH	0x1000
+#define COF_WDATA_TEXELS	3
+
+static void COF_WaterUpload( const float *params12 )
+{
+	GLuint id;
+	GLint old = 0, wdt = 0;
+	float zero[12] = { 0 };
+	const float *data = params12 ? params12 : zero;
+
+	if( cof.waterw_failed || !cof.waterobj || !COF_Readable( cof.waterobj, 48, false ))
+		return;
+
+	id = ((const GLuint *)cof.waterobj)[9];	// the "identity" texture the game made for the shader's unit 1
+
+	if( !id || !pglIsTexture( id ))
+		return;
+
+	pglGetError();	// forget older errors
+	pglGetIntegerv( GL_TEXTURE_BINDING_2D, &old );
+	pglBindTexture( GL_TEXTURE_2D, id );
+	pglGetTexLevelParameteriv( GL_TEXTURE_2D, 0, COF_GL_TEXTURE_WIDTH, &wdt );
+
+	if( wdt != COF_WDATA_TEXELS )
+	{
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		pglTexImage2D( GL_TEXTURE_2D, 0, COF_GL_RGBA32F, COF_WDATA_TEXELS, 1, 0, GL_RGBA, GL_FLOAT, data );
+	}
+	else pglTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, COF_WDATA_TEXELS, 1, GL_RGBA, GL_FLOAT, data );
+
+	pglBindTexture( GL_TEXTURE_2D, old );
+
+	if( pglGetError() != GL_NO_ERROR )
+	{
+		cof.waterw_failed = true;
+		cof.waterw_on = false;
+		gEngfuncs.Con_Printf( "VR: the per pixel water data texture could not be made (float textures?), the plain water shift is used\n" );
+		return;
+	}
+
+	cof.waterw_on = ( params12 != NULL );
+}
+
+// after R_SetupGL of every picture: hand the water shader this picture's view
+void VR_CofWaterParams( void )
+{
+	vec3_t f, r, u;
+	float tl, tr_, tb, tt, texw, texh, rx, ry, eh, wz, best = 1e30f, d[12];
+	const cl_entity_t *e;
+	qboolean found = false;
+	unsigned int i, n;
+
+	if( !cof.in_frame || !cof.ok || !cof.water_ok || vr_cof_waterworld.value == 0.0f || cof.waterw_failed )
+		return;
+
+	if( !cof.want_valid || cof.want_sz[0] <= 0 || cof.want_sz[1] <= 0 || !cof.waterobj || !COF_Readable( cof.waterobj, 48, false ))
+		goto none;
+
+	texw = cof.waterobj[3];
+	texh = cof.waterobj[4];
+
+	if( !( texw >= 16.0f && texw <= 16384.0f && texh >= 16.0f && texh <= 16384.0f ))
+		goto none;
+
+	// the water the game draws: entities with skin -3, a flat rectangle just above the top of their box (see the water pass)
+	n = tr.max_entities < 1024 ? tr.max_entities : 1024;
+
+	for( i = 0; tr.entities && i < n; i++ )
+	{
+		float dx, dy, score;
+
+		e = &tr.entities[i];
+
+		if( e->curstate.skin != (short)0xFFFD )
+			continue;
+
+		if( !( e->curstate.maxs[0] > e->curstate.mins[0] && e->curstate.maxs[1] > e->curstate.mins[1] ))
+			continue;
+
+		wz = e->curstate.maxs[2] + 1.0f;
+
+		if( wz > RI.rvp.vieworigin[2] - 1.0f )	// the eye is not above this water
+			continue;
+
+		dx = Q_max( Q_max( e->curstate.mins[0] - RI.rvp.vieworigin[0], RI.rvp.vieworigin[0] - e->curstate.maxs[0] ), 0.0f );
+		dy = Q_max( Q_max( e->curstate.mins[1] - RI.rvp.vieworigin[1], RI.rvp.vieworigin[1] - e->curstate.maxs[1] ), 0.0f );
+		score = dx * dx + dy * dy + ( RI.rvp.vieworigin[2] - wz ) * 0.001f;
+
+		if( score < best )
+		{
+			best = score;
+			cof.waterw_z = wz;
+			found = true;
+		}
+	}
+
+	if( !found )
+		goto none;
+
+	eh = RI.rvp.vieworigin[2] - cof.waterw_z;
+	cof.waterw_h = eh;
+
+	if( eh < 2.0f )
+		goto none;
+
+	// the picture's view rays: forward + X * right + Y * up, X and Y from the eye's frustum (the one the projection is made from)
+	AngleVectors( RI.rvp.viewangles, f, r, u );
+
+	if( !VR_GetEyeFrustum( &tl, &tr_, &tt, &tb ))
+	{
+		tr_ = tan( RI.rvp.fov_x * M_PI_F / 360.0f );
+		tl = -tr_;
+		tt = tan( RI.rvp.fov_y * M_PI_F / 360.0f );
+		tb = -tt;
+	}
+
+	rx = (float)cof.want_sz[0] / texw;	// the picture covers 0..rx, 0..ry of the water textures
+	ry = (float)cof.want_sz[1] / texh;
+
+	if( rx <= 0.0f || ry <= 0.0f || tr_ - tl < 0.01f || tt - tb < 0.01f )
+		goto none;
+
+	d[0] = f[2];	d[1] = r[2];	d[2] = u[2];	d[3] = 7777.0f;
+	d[4] = tl;	d[5] = ( tr_ - tl ) / rx;
+	d[6] = tb;	d[7] = ( tt - tb ) / ry;
+	d[8] = bound( 0.0f, vr_cof_waterheight.value, 200.0f );
+	d[9] = eh;
+	d[10] = 1.0f / d[5];
+	d[11] = 1.0f / d[7];
+
+	COF_WaterUpload( d );
+	return;
+
+none:
+	if( cof.waterw_on )	// the shader must not go on using the last picture's numbers
+		COF_WaterUpload( NULL );
+}
+
 // around the game's transparent pass (pfnDrawTransparentTriangles): the water effect lives in it and wants the size of the picture
 void VR_CofScreenBegin( void )
 {
@@ -801,6 +957,9 @@ void VR_CofEndFrame( void )
 		memcpy( cof.vangles, cof.s_va, sizeof( cof.s_va ));
 	}
 
+	if( cof.waterw_on )	// the flat game (and the next frame's first picture) must not see this frame's numbers
+		COF_WaterUpload( NULL );
+
 	if( cof.water_patched )
 	{
 		memcpy( cof.waterofs, cof.water_orig, sizeof( cof.water_orig ));
@@ -839,6 +998,8 @@ static void VR_CofStatus_f( void )
 		*cof.arm, *cof.inner, *cof.skycount, cof.s_arm, cof.s_inner, cof.s_skycount );
 	gEngfuncs.Con_Printf( "  screen effect size: patch %s, writable object %s, window size %d x %d, the game's screen size now %d x %d\n",
 		cof.scr_ok ? "possible" : "NOT possible", cof.water_wr ? "yes" : "NO", cof.s_scr[0], cof.s_scr[1], cof.scr_ok ? cof.scrsize[0] : 0, cof.scr_ok ? cof.scrsize[1] : 0 );
+	gEngfuncs.Con_Printf( "  water in the world: %s%s, last water height %.1f, eye above it %.1f\n", vr_cof_waterworld.value ? "on" : "off",
+		cof.waterw_failed ? " (the data texture could not be made)" : "", cof.waterw_z, cof.waterw_h );
 	if( cof.water_wr )
 		gEngfuncs.Con_Printf( "  screen effect textures: %.0f x %.0f, ready flag %d, grown by me %s, gave up %s\n", cof.waterobj[3], cof.waterobj[4],
 			(int)*((const byte *)cof.waterobj + 9), cof.big_told_w ? "yes" : "no", cof.big_failed ? "YES" : "no" );
@@ -854,6 +1015,7 @@ qboolean VR_CofFrameArmed( void ) { return false; }
 void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const float *eyeangles ) { }
 void VR_CofEndFrame( void ) { }
 void VR_CofAfterPass( void ) { }
+void VR_CofWaterParams( void ) { }
 void VR_CofScreenBegin( void ) { }
 void VR_CofScreenEnd( void ) { }
 void VR_CofSetHandLight( qboolean valid, qboolean omni, qboolean phone, const float *start, const float *dir, const float *spot ) { }
@@ -1584,6 +1746,8 @@ void VR_CofInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_hide_death_arm );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_watercomp );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterscale );
+	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterworld );
+	gEngfuncs.Cvar_RegisterVariable( &vr_cof_waterheight );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cof_depth );
 	gEngfuncs.Cmd_AddCommand( "vr_light_dump", VR_CofLightDump_f, "list the game's active lights (to tune phone / flashlight / flare / lantern lights)" );
 	gEngfuncs.Cmd_AddCommand( "vr_cof_status", VR_CofStatus_f, "show whether the game's client.dll renderer is being kept in step with the VR eyes" );
