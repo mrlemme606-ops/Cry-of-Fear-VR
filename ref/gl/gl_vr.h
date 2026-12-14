@@ -110,6 +110,7 @@ qboolean VR_UIRayHit( const float origin[3], const float dir[3], float *u, float
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles );
 
 float VR_GetViewModelScale( void );
+void VR_HideModelMeshes( studiohdr_t *hdr );	// the parts of a model matching vr_vm_hide_tex (the sleeve) are no longer drawn by anyone
 int VR_ViewModelMeshMode( int mesh, const char *texname );	// 0 = draw, 1 = hide, 2 = draw cut off at the wrist
 void VR_ViewModelClip( qboolean on );
 qboolean VR_NoScenePrepare( void );

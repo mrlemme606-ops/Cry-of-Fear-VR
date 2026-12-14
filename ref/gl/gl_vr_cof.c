@@ -1410,6 +1410,9 @@ static void COF_FreezeDualAnim( cl_entity_t *e, qboolean remap )
 
 	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, e->model );
 
+	// the sleeve of this weapon's arm is taken out of the model, as the game draws it itself (see VR_HideModelMeshes)
+	VR_HideModelMeshes( hdr );
+
 	if( !hdr || seq < 0 || seq >= hdr->numseq )
 		return;
 

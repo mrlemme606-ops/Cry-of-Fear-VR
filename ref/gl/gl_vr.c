@@ -1787,6 +1787,62 @@ qboolean VR_DualAnimPlays( const char *label )
 	return plays;
 }
 
+// The left weapon of a dual wield is drawn by the game itself (the game's own renderer, which has no idea of vr_vm_hide_tex), so
+// its sleeve could not be hidden by the mesh by mesh hiding that the right hand has. Both hands draw their meshes from the same
+// list of triangle commands in the model, and every drawing of it, the game's and ours, stops at the first command that is 0.
+// So the parts of the model whose texture matches vr_vm_hide_tex (the sleeve) get a 0 as their first command: the game's own
+// drawing finds nothing to draw there, whichever hand it draws for. Nothing is moved or freed, and doing it again is harmless,
+// so it is simply done for the model of the left weapon every frame. A model that is loaded again comes back whole.
+void VR_HideModelMeshes( studiohdr_t *hdr )
+{
+	const mstudiotexture_t *tex;
+	const short *skinref;
+	int b, m, k, hidden = 0;
+
+	if( !hdr || !vr_vm_hide_tex.string[0] || !hdr->textureindex || !hdr->skinindex || hdr->numskinref <= 0 )
+		return;
+
+	tex = (const mstudiotexture_t *)((const byte *)hdr + hdr->textureindex );
+	skinref = (const short *)((const byte *)hdr + hdr->skinindex );
+
+	for( b = 0; b < hdr->numbodyparts; b++ )
+	{
+		const mstudiobodyparts_t *bp = (const mstudiobodyparts_t *)((const byte *)hdr + hdr->bodypartindex ) + b;
+
+		for( m = 0; m < bp->nummodels; m++ )
+		{
+			const mstudiomodel_t *sub = (const mstudiomodel_t *)((const byte *)hdr + bp->modelindex ) + m;
+			const mstudiomesh_t *mesh = (const mstudiomesh_t *)((const byte *)hdr + sub->meshindex );
+
+			for( k = 0; k < sub->nummesh; k++, mesh++ )
+			{
+				short *cmds;
+				int skin = mesh->skinref;
+
+				if( skin < 0 || skin >= hdr->numskinref || mesh->triindex <= 0 || mesh->triindex > hdr->length - 2 )
+					continue;
+
+				if( skinref[skin] < 0 || skinref[skin] >= hdr->numtextures )
+					continue;
+
+				if( !VR_ListMatches( vr_vm_hide_tex.string, tex[skinref[skin]].name, true ))
+					continue;
+
+				cmds = (short *)((byte *)hdr + mesh->triindex );
+
+				if( *cmds != 0 )
+				{
+					*cmds = 0;
+					hidden++;
+				}
+			}
+		}
+	}
+
+	if( hidden && vr_dual_debug.value )
+		gEngfuncs.Con_Printf( "VR dual: %d mesh(es) of the left weapon model hidden (vr_vm_hide_tex '%s')\n", hidden, vr_vm_hide_tex.string );
+}
+
 // called by the studio renderer for every mesh of the weapon model while it is drawn at the hand
 int VR_ViewModelMeshMode( int mesh, const char *texname )
 {
