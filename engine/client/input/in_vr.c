@@ -89,6 +89,9 @@ static CVAR_DEFINE_AUTO( vr_in_dual, "0", 0, "(internal) dual wielding" );
 static CVAR_DEFINE_AUTO( vr_in_dual_lmelee, "0", 0, "(internal) the left hand weapon is a melee weapon" );
 static CVAR_DEFINE_AUTO( vr_key_fist, "mouse2", FCVAR_ARCHIVE, "key pressed for a punch (fists, and the left hand when it throws punches or swings the left weapon)" );
 static CVAR_DEFINE_AUTO( vr_in_menu, "1", 0, "(internal) a menu or the console is open" );
+static CVAR_DEFINE_AUTO( vr_in_clothes, "0", 0, "(internal) the wardrobe of the unlockables room (the game's clothes menu) is open: the VR menu panel then shows the whole window, unscaled" );
+static double vr_clothes_time;
+static qboolean vr_clothes_seen;
 static CVAR_DEFINE_AUTO( vr_in_ourmenu, "0", 0, "(internal) the mod's own pause menu is open (the panel is not scaled up then)" );
 static CVAR_DEFINE_AUTO( vr_in_console, "0", 0, "(internal) the console is open (the panel is not scaled up then)" );
 static CVAR_DEFINE_AUTO( vr_in_mainmenu, "0", 0, "(internal) the main menu map (c_game_menu) is loaded" );
@@ -531,6 +534,22 @@ qboolean IN_VRActive( void )
 	return Cvar_VariableInteger( "vr_enable" ) != 0;
 }
 
+// the wardrobe counts as open from its message until the menu (the mouse cursor) has been seen and is gone again
+static void IN_VRClothesUpdate( float menu )
+{
+	if( vr_in_clothes.value < 0.5f )
+		return;
+
+	if( menu > 0.5f )
+		vr_clothes_seen = true;
+	else if( vr_clothes_seen || host.realtime > vr_clothes_time + 3.0 )
+	{
+		// closed (or the message only changed what is unlocked and never opened the menu)
+		Cvar_DirectSetValue( &vr_in_clothes, 0.0f );
+		vr_clothes_seen = false;
+	}
+}
+
 void IN_VRUserMsg( const char *name, const byte *buf, int size )
 {
 	static int last_clip = -1, last_weapon = -1;
@@ -538,6 +557,14 @@ void IN_VRUserMsg( const char *name, const byte *buf, int size )
 
 	if( !name || !Cvar_VariableInteger( "vr_enable" ))
 		return;
+
+	// the wardrobe of the unlockables room: the game opens its clothes menu (CClothesMenu in client.dll) with this message
+	if( !Q_strcmp( name, "Clothes" ))
+	{
+		Cvar_DirectSetValue( &vr_in_clothes, 1.0f );
+		vr_clothes_time = host.realtime;
+		vr_clothes_seen = false;
+	}
 
 	// vibrations: damage (both hands), a weapon being taken out, every shot (stronger for slow weapons, short for rapid fire)
 	if( !Q_strcmp( name, "Damage" ))
@@ -762,6 +789,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_dual_lmelee );
 	Cvar_RegisterVariable( &vr_key_fist );
 	Cvar_RegisterVariable( &vr_in_menu );
+	Cvar_RegisterVariable( &vr_in_clothes );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );
 	Cvar_RegisterVariable( &vr_in_console );
@@ -1561,6 +1589,8 @@ void IN_VRMenuFrame( void )
 	if( vr_in_menu.value != menu )
 		Cvar_DirectSetValue( &vr_in_menu, menu );
 
+	IN_VRClothesUpdate( menu );
+
 	{
 		float ours = vr_menu_page ? 1.0f : 0.0f;
 		float onmain = ( cls.state == ca_active && Q_stristr( clgame.mapname, "c_game_menu" )) ? 1.0f : 0.0f;
@@ -1753,6 +1783,8 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 
 		if( vr_in_menu.value != menu )
 			Cvar_DirectSetValue( &vr_in_menu, menu );
+
+		IN_VRClothesUpdate( menu );
 
 		// inventory, computer, letters and cutscenes (the camera is not the player) show the HUD normally
 		{

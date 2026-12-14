@@ -1298,19 +1298,21 @@ void VR_UIUpdate( void )
 
 	// which kind of menu is open decides how the panel is shown
 	{
-		static cvar_t *c_menu, *c_ours, *c_main, *c_con;
-		qboolean in_menu, ours, mainmenu, console, active, opaque;
+		static cvar_t *c_menu, *c_ours, *c_main, *c_con, *c_clothes;
+		qboolean in_menu, ours, mainmenu, console, active, opaque, clothes;
 		float want[4] = { 0.0f, 1.0f, 0.0f, 1.0f };	// the part of the window to show: u0 u1 and v0 v1 (v from the TOP, as OpenVR counts it)
 
 		if( !c_menu ) c_menu = gEngfuncs.pfnGetCvarPointer( "vr_in_menu" );
 		if( !c_ours ) c_ours = gEngfuncs.pfnGetCvarPointer( "vr_in_ourmenu" );
 		if( !c_main ) c_main = gEngfuncs.pfnGetCvarPointer( "vr_in_mainmenu" );
 		if( !c_con ) c_con = gEngfuncs.pfnGetCvarPointer( "vr_in_console" );
+		if( !c_clothes ) c_clothes = gEngfuncs.pfnGetCvarPointer( "vr_in_clothes" );
 
 		in_menu = c_menu && c_menu->value > 0.5f;
 		ours = c_ours && c_ours->value > 0.5f;
 		mainmenu = c_main && c_main->value > 0.5f;
 		console = c_con && c_con->value > 0.5f;
+		clothes = c_clothes && c_clothes->value > 0.5f;	// the wardrobe of the unlockables room
 		// (the main menu is shown as it is: all of the window, its own transparency)
 		active = in_menu && !ours && !console && !mainmenu;
 		opaque = vr_ui_opaque.value && active;
@@ -1319,6 +1321,15 @@ void VR_UIUpdate( void )
 		{
 			ui.found = false;
 			ui.first = true;	// (the first picture of the next menu is looked at, and taken, at once)
+			ui.active_frames = 0;
+			ui.scan_wait = 99;
+		}
+		else if( clothes )
+		{
+			// the wardrobe: its exit and its buttons sit all over the window, and they light up (and so change what is looked at)
+			// under the hand. It is shown whole, never scaled
+			ui.found = false;
+			ui.first = true;
 			ui.active_frames = 0;
 			ui.scan_wait = 99;
 		}
@@ -1372,6 +1383,11 @@ void VR_UIUpdate( void )
 				if( ui.found )
 					ui.first = false;
 			}
+		}
+
+		if( clothes )
+		{
+			ui.u0 = 0.0f; ui.u1 = 1.0f; ui.v0 = 0.0f; ui.v1 = 1.0f;
 		}
 
 		// The menus of the game are drawn over a transparent window, so their see-through parts (the slots of the inventory) show the

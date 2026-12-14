@@ -55,10 +55,6 @@ qboolean vr_dual_hide_any( void );
 const char *VR_CurrentWeaponModel( void );
 void VR_CofEndFrame( void );
 void VR_CofWaterParams( void );
-qboolean VR_CofWaterReflCopy( int w, int h );	// the mirrored picture goes into the game water shader's texture
-qboolean VR_CofWaterRealReady( void );
-qboolean VR_CofWaterPlane( const float *eye, float *zout );	// height of the game's water under this eye
-qboolean VR_WaterReflInfo( int *w, int *h );	// the mirrored picture of the picture being drawn, if there is one
 void VR_ProbeStage( const char *stage );
 void VR_ProbeFrameEnd( void );
 void VR_CofAfterPass( void );

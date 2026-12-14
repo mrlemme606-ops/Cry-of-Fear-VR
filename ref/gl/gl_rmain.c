@@ -1081,8 +1081,7 @@ static void R_DrawEntitiesOnList( void )
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
 	{
 		R_DrawViewModel();
-		if( !VR_WaterPassActive( ))	// the reflection has no weapon in it
-			VR_DrawDualWeapon();	// the weapon in the left hand, when dual wielding (VR only)
+		VR_DrawDualWeapon();	// the weapon in the left hand, when dual wielding (VR only)
 	}
 	gEngfuncs.CL_ExtraUpdate();
 
