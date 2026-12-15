@@ -90,6 +90,9 @@ static CVAR_DEFINE_AUTO( vr_in_dual_lmelee, "0", 0, "(internal) the left hand we
 static CVAR_DEFINE_AUTO( vr_key_fist, "mouse2", FCVAR_ARCHIVE, "key pressed for a punch (fists, and the left hand when it throws punches or swings the left weapon)" );
 static CVAR_DEFINE_AUTO( vr_in_menu, "1", 0, "(internal) a menu or the console is open" );
 static CVAR_DEFINE_AUTO( vr_in_clothes, "0", 0, "(internal) the wardrobe of the unlockables room (the game's clothes menu) is open: the VR menu panel then shows the whole window, unscaled" );
+static CVAR_DEFINE_AUTO( vr_in_padlock, "0", 0, "(internal) the padlock (the game's combination lock menu) is open: the VR menu panel is shown at once and zoomed to its buttons" );
+static double vr_padlock_time;
+static qboolean vr_padlock_seen;
 static double vr_clothes_time;
 static qboolean vr_clothes_seen;
 static CVAR_DEFINE_AUTO( vr_in_ourmenu, "0", 0, "(internal) the mod's own pause menu is open (the panel is not scaled up then)" );
@@ -534,19 +537,31 @@ qboolean IN_VRActive( void )
 	return Cvar_VariableInteger( "vr_enable" ) != 0;
 }
 
-// the wardrobe counts as open from its message until the menu (the mouse cursor) has been seen and is gone again
-static void IN_VRClothesUpdate( float menu )
+// The wardrobe and the padlock count as open from their message until the menu (the mouse cursor) has been seen and is gone
+// again. realmenu is what the engine says about the menu without these two
+static void IN_VRClothesUpdate( float realmenu )
 {
-	if( vr_in_clothes.value < 0.5f )
-		return;
-
-	if( menu > 0.5f )
-		vr_clothes_seen = true;
-	else if( vr_clothes_seen || host.realtime > vr_clothes_time + 3.0 )
+	if( vr_in_clothes.value >= 0.5f )
 	{
-		// closed (or the message only changed what is unlocked and never opened the menu)
-		Cvar_DirectSetValue( &vr_in_clothes, 0.0f );
-		vr_clothes_seen = false;
+		if( realmenu > 0.5f )
+			vr_clothes_seen = true;
+		else if( vr_clothes_seen || host.realtime > vr_clothes_time + 3.0 )
+		{
+			// closed (or the message only changed what is unlocked and never opened the menu)
+			Cvar_DirectSetValue( &vr_in_clothes, 0.0f );
+			vr_clothes_seen = false;
+		}
+	}
+
+	if( vr_in_padlock.value >= 0.5f )
+	{
+		if( realmenu > 0.5f )
+			vr_padlock_seen = true;
+		else if( vr_padlock_seen || host.realtime > vr_padlock_time + 10.0 )
+		{
+			Cvar_DirectSetValue( &vr_in_padlock, 0.0f );
+			vr_padlock_seen = false;
+		}
 	}
 }
 
@@ -557,6 +572,14 @@ void IN_VRUserMsg( const char *name, const byte *buf, int size )
 
 	if( !name || !Cvar_VariableInteger( "vr_enable" ))
 		return;
+
+	// the padlock: this message opens (first byte 1) or closes (0) the game's combination lock menu (CPadlock in client.dll)
+	if( !Q_strcmp( name, "Padlock" ) && size >= 1 )
+	{
+		Cvar_DirectSetValue( &vr_in_padlock, buf[0] ? 1.0f : 0.0f );
+		vr_padlock_time = host.realtime;
+		vr_padlock_seen = false;
+	}
 
 	// the wardrobe of the unlockables room: the game opens its clothes menu (CClothesMenu in client.dll) with this message
 	if( !Q_strcmp( name, "Clothes" ))
@@ -656,6 +679,9 @@ void IN_VRClientCmd( const char *cmd )
 
 	if( !Q_strnicmp( cmd, "stopcomputer", 12 ))
 		kbd_comp_open = false;
+
+	if( !Q_strnicmp( cmd, "padlockcancel", 13 ))
+		Cvar_DirectSetValue( &vr_in_padlock, 0.0f );
 }
 
 /*
@@ -790,6 +816,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_key_fist );
 	Cvar_RegisterVariable( &vr_in_menu );
 	Cvar_RegisterVariable( &vr_in_clothes );
+	Cvar_RegisterVariable( &vr_in_padlock );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );
 	Cvar_RegisterVariable( &vr_in_console );
@@ -1584,12 +1611,15 @@ void IN_VRMenuFrame( void )
 		}
 	}
 
-	float menu = ( cls.key_dest != key_game || host.mouse_visible || vr_menu_page ) ? 1.0f : 0.0f;
+	float realmenu = ( cls.key_dest != key_game || host.mouse_visible || vr_menu_page ) ? 1.0f : 0.0f;
+	float menu;
+
+	IN_VRClothesUpdate( realmenu );
+	// (the padlock is shown at once, also in the moments before the game shows its mouse cursor)
+	menu = ( realmenu > 0.5f || vr_in_padlock.value > 0.5f ) ? 1.0f : 0.0f;
 
 	if( vr_in_menu.value != menu )
 		Cvar_DirectSetValue( &vr_in_menu, menu );
-
-	IN_VRClothesUpdate( menu );
 
 	{
 		float ours = vr_menu_page ? 1.0f : 0.0f;
@@ -1779,12 +1809,14 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 
 	{
 		// the game's own inventory / save screens keep key_game but show a mouse cursor
-		float menu = ( cls.key_dest != key_game || host.mouse_visible || vr_menu_page ) ? 1.0f : 0.0f;
+		float realmenu = ( cls.key_dest != key_game || host.mouse_visible || vr_menu_page ) ? 1.0f : 0.0f;
+		float menu;
+
+		IN_VRClothesUpdate( realmenu );
+		menu = ( realmenu > 0.5f || vr_in_padlock.value > 0.5f ) ? 1.0f : 0.0f;
 
 		if( vr_in_menu.value != menu )
 			Cvar_DirectSetValue( &vr_in_menu, menu );
-
-		IN_VRClothesUpdate( menu );
 
 		// inventory, computer, letters and cutscenes (the camera is not the player) show the HUD normally
 		{

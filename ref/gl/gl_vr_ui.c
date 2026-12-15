@@ -1237,6 +1237,52 @@ qboolean VR_UIKbdRayHit( const float origin[3], const float dir[3], int *key, fl
 	return true;
 }
 
+// The padlock: its picture (gfx/vgui/puzzle/padlock_buttons.tga, with the four dials) is put by the game at the bottom of the window,
+// in the middle (CPadlock in client.dll). Looking for it in the window was slow: the buttons are dark and small, and they were only
+// found (and zoomed to) once something under the hand lit them up. Its place is known, so the box is simply worked out
+static qboolean VR_UIPadlockBox( int w, int h )
+{
+	static int tga_w, tga_h;
+	static qboolean tried;
+	float iw, ih;
+
+	if( !tried )
+	{
+		fs_offset_t len = 0;
+		byte *tga;
+
+		tried = true;
+		tga = gEngfuncs.fsapi->LoadFileMalloc( "gfx/vgui/puzzle/padlock_buttons.tga", &len, false );
+
+		if( tga )
+		{
+			if( len > 18 )
+			{
+				tga_w = tga[12] | ( tga[13] << 8 );
+				tga_h = tga[14] | ( tga[15] << 8 );
+			}
+
+			free( tga );
+		}
+	}
+
+	if( tga_w < 16 || tga_h < 16 || tga_w > w || tga_h > h )
+	{
+		// (the picture was not read: it is a strip in the middle of the bottom of the window)
+		tga_w = Q_max( 16, w * 3 / 10 );
+		tga_h = Q_max( 16, h / 6 );
+	}
+
+	iw = (float)tga_w / w;
+	ih = (float)tga_h / h;
+
+	ui.box[0] = 0.5f - iw * 0.5f;
+	ui.box[1] = 0.5f + iw * 0.5f;
+	ui.box[2] = 1.0f - ih;	// (from the top)
+	ui.box[3] = 1.0f;
+	return true;
+}
+
 // called at the very start of R_EndFrame, before the frame is presented
 void VR_UIUpdate( void )
 {
@@ -1298,8 +1344,8 @@ void VR_UIUpdate( void )
 
 	// which kind of menu is open decides how the panel is shown
 	{
-		static cvar_t *c_menu, *c_ours, *c_main, *c_con, *c_clothes;
-		qboolean in_menu, ours, mainmenu, console, active, opaque, clothes;
+		static cvar_t *c_menu, *c_ours, *c_main, *c_con, *c_clothes, *c_padlock;
+		qboolean in_menu, ours, mainmenu, console, active, opaque, clothes, padlock;
 		float want[4] = { 0.0f, 1.0f, 0.0f, 1.0f };	// the part of the window to show: u0 u1 and v0 v1 (v from the TOP, as OpenVR counts it)
 
 		if( !c_menu ) c_menu = gEngfuncs.pfnGetCvarPointer( "vr_in_menu" );
@@ -1307,12 +1353,14 @@ void VR_UIUpdate( void )
 		if( !c_main ) c_main = gEngfuncs.pfnGetCvarPointer( "vr_in_mainmenu" );
 		if( !c_con ) c_con = gEngfuncs.pfnGetCvarPointer( "vr_in_console" );
 		if( !c_clothes ) c_clothes = gEngfuncs.pfnGetCvarPointer( "vr_in_clothes" );
+		if( !c_padlock ) c_padlock = gEngfuncs.pfnGetCvarPointer( "vr_in_padlock" );
 
 		in_menu = c_menu && c_menu->value > 0.5f;
 		ours = c_ours && c_ours->value > 0.5f;
 		mainmenu = c_main && c_main->value > 0.5f;
 		console = c_con && c_con->value > 0.5f;
 		clothes = c_clothes && c_clothes->value > 0.5f;	// the wardrobe of the unlockables room
+		padlock = c_padlock && c_padlock->value > 0.5f;	// the combination lock
 		// (the main menu is shown as it is: all of the window, its own transparency)
 		active = in_menu && !ours && !console && !mainmenu;
 		opaque = vr_ui_opaque.value && active;
@@ -1340,7 +1388,12 @@ void VR_UIUpdate( void )
 			ui.active_frames++;
 			ui.scan_wait++;
 
-			if( ui.first || ui.active_frames < 16 || ui.scan_wait >= 2 )
+			if( padlock )
+			{
+				// its place is known: no looking for it, so it is zoomed to from the very first frame and never changes
+				ui.found = VR_UIPadlockBox( w, h );
+			}
+			else if( ui.first || ui.active_frames < 16 || ui.scan_wait >= 2 )
 			{
 				ui.scan_wait = 0;
 				VR_UIScanContent( w, h );
