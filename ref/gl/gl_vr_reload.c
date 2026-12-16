@@ -74,8 +74,53 @@ static const vr_rl_def_t rl_defs[] =
 
 #define RL_DEF_COUNT	( (int)( sizeof( rl_defs ) / sizeof( rl_defs[0] )))
 
-enum { RLE_EJECT = 0, RLE_MAGGRAB, RLE_MAGIN, RLE_BOLTBACK, RLE_BOLTFWD, RLE_COUNT };
-static const char *rl_event_names[RLE_COUNT] = { "eject", "maggrab", "magin", "boltback", "boltfwd" };
+enum { RLE_EJECT = 0, RLE_MAGGRAB, RLE_MAGIN, RLE_BOLTBACK, RLE_BOLTFWD, RLE_MAGDROP, RLE_INSERT, RLE_COUNT };
+static const char *rl_event_names[RLE_COUNT] = { "eject", "maggrab", "magin", "boltback", "boltfwd", "magdrop", "insert" };
+
+// The sounds of the reload. Every weapon of the game keeps its reload sounds in its own files, some of them (a slide going back and
+// the same slide going forward) in one file. A piece of a file is played with vr_playseg (the engine cuts it out, the file itself is
+// never changed). start and end are in hundredths of a second: "00:00:28" is 28. 0 0 = the whole file. Paths are under sound/.
+// eject = magazine out (revolver: the cylinder opens), magin = magazine in (revolver: the cylinder closes), boltback / boltfwd =
+// slide, bolt, charging handle or pump back / forward, insert = a round going in (revolver, rifle, shotgun)
+typedef struct
+{
+	const char	*path;
+	int		start, end;
+} rl_seg_t;
+
+typedef struct
+{
+	const char	*model;
+	rl_seg_t	ev[RLE_COUNT];
+} rl_sounds_t;
+
+#define RS( path )			{ path, 0, 0 }
+#define RSP( path, a, b )		{ path, a, b }
+#define RSN				{ NULL, 0, 0 }
+
+// the same for every weapon: a magazine taken out of the pouch (sleeve rubbing), a magazine let go of in the air
+static const rl_seg_t rl_uni_maggrab = { "weapons/sleeve_generic3.wav|weaponssleeve_generic3.wav", 0, 0 };
+static const rl_seg_t rl_uni_magdrop = { "weapons/generic_ammo_drop.wav", 0, 40 };
+
+//                      eject                                   maggrab  magin                                   boltback                                       boltfwd                                        magdrop insert
+static const rl_sounds_t rl_sounds[] =
+{
+	{ "v_glock",	{ RS( "weapons_new/glock/glock_magout.wav" ), RSN, RS( "weapons_new/glock/glock_magin.wav" ), RS( "weapons_new/glock/glock_rackback.wav" ), RS( "weapons_new/glock/glock_slide.wav" ), RSN, RSN }},
+	{ "v_vp70",	{ RS( "weapons_new/vp70/vp70_magout.wav" ), RSN, RS( "weapons_new/vp70/vp70_magin.wav" ), RSP( "weapons_new/vp70/vp70_cock.wav", 0, 30 ), RSP( "weapons_new/vp70/vp70_cock.wav", 30, 62 ), RSN, RSN }},
+	{ "v_p345",	{ RS( "weapons_new/p345/p345_magout.wav" ), RSN, RS( "weapons_new/p345/p345_magin.wav" ), RS( "weapons_new/p345/p345_rackback.wav" ), RS( "weapons_new/p345/p345_slide.wav" ), RSN, RSN }},
+	{ "v_g43",	{ RS( "weapons_new/g43/g43_magout.wav" ), RSN, RS( "weapons_new/g43/g43_magin.wav" ), RSP( "weapons_new/g43/g43_cock.wav", 0, 23 ), RSP( "weapons_new/g43/g43_cock.wav", 23, 64 ), RSN, RSN }},
+	{ "v_mp5",	{ RS( "weapons_new/mp5_magout.wav" ), RSN, RS( "weapons_new/mp5_magin.wav" ), RS( "weapons_new/mp5_charger_back.wav" ), RS( "weapons_new/mp5_charger_forward.wav" ), RSN, RSN }},
+	{ "v_m16",	{ RS( "weapons_new/m16/m16_magout.wav" ), RSN, RS( "weapons_new/m16/m16_magin.wav" ), RS( "weapons_new/m16/m16_cock1.wav" ), RS( "weapons_new/m16/m16_cock2.wav" ), RSN, RSN }},
+	// the weapons that get manual reloading later: their sounds are already here
+	{ "v_famas",	{ RS( "weapons_new/famas/famas_magout.wav" ), RSN, RS( "weapons_new/famas/famas_magin.wav" ), RSP( "weapons_new/famas/famas_cock.wav", 0, 28 ), RSP( "weapons_new/famas/famas_cock.wav", 29, 62 ), RSN, RSN }},
+	{ "v_tmp",	{ RS( "weapons_new/tmp/tmp_magout.wav" ), RSN, RS( "weapons_new/tmp/tmp_magin.wav" ), RS( "weapons_new/tmp/tmp_charger_back.wav" ), RS( "weapons_new/tmp/tmp_charger_forward.wav" ), RSN, RSN }},
+	{ "v_browning",	{ RS( "weapons_new/browning/browning_magout.wav" ), RSN, RS( "weapons_new/browning/browning_magin.wav" ), RSN, RSN, RSN, RSN }},
+	{ "v_revolver",	{ RSP( "weapons_new/revolver/revolver_cylinder_open.wav", 0, 80 ), RSN, RS( "weapons_new/revolver/revolver_cylinder_close.wav" ), RSN, RSN, RSN, RS( "weapons_new/revolver/revolver_insert.wav" ) }},
+	{ "v_rifle",	{ RSN, RSN, RSN, RS( "weapons_new/rifle/rifle_cock_back.wav" ), RS( "weapons_new/rifle/rifle_cock_forward.wav" ), RSN, RS( "weapons_new/rifle/rifle_insert.wav" ) }},
+	{ "v_shotgun",	{ RSN, RSN, RSN, RS( "weapons_new/shotgun/pump_back.wav" ), RS( "weapons_new/shotgun/pump_forward.wav" ), RSN, RS( "weapons_new/shotgun/insert.wav" ) }},
+};
+
+#define RL_SOUNDS_COUNT	( (int)( sizeof( rl_sounds ) / sizeof( rl_sounds[0] )))
 
 typedef enum
 {
@@ -92,6 +137,7 @@ static const char *rl_state_names[] = { "ready", "no magazine", "holding magazin
 enum { RLZ_NONE = 0, RLZ_MAG, RLZ_BOLT };
 
 static CVAR_DEFINE_AUTO( vr_rl_manual, "0", FCVAR_ARCHIVE, "1 = reload by hand (eject, magazine from your hip, bolt). 0 = the reload button just reloads, like the base game" );
+static CVAR_DEFINE_AUTO( vr_rl_instant, "1", FCVAR_ARCHIVE, "1 = the reload takes exactly as long as you take: the game's own reload (and its wait) only starts when you are done, and is ended at once. 0 = the game's reload starts when the magazine comes out, as before" );
 static CVAR_DEFINE_AUTO( vr_rl_debug, "0", 0, "print what the reload system is doing, and how far your left hand is from each grab zone" );
 static CVAR_DEFINE_AUTO( vr_rl_pouch_down, "26", FCVAR_ARCHIVE, "where the magazine pouch is: units below your head" );
 static CVAR_DEFINE_AUTO( vr_rl_pouch_side, "9", FCVAR_ARCHIVE, "where the magazine pouch is: units to your left (negative = right)" );
@@ -102,7 +148,7 @@ static CVAR_DEFINE_AUTO( vr_rl_bolt_radius, "9", FCVAR_ARCHIVE, "how close your 
 CVAR_DEFINE_AUTO( vr_rl_grip_x, "6", FCVAR_ARCHIVE, "centre of the grip sphere: along the weapon, from the weapon model's own origin (saved per weapon)" );
 CVAR_DEFINE_AUTO( vr_rl_grip_y, "0", FCVAR_ARCHIVE, "centre of the grip sphere: sideways" );
 CVAR_DEFINE_AUTO( vr_rl_grip_z, "0", FCVAR_ARCHIVE, "centre of the grip sphere: up" );
-static CVAR_DEFINE_AUTO( vr_rl_grip_debug, "0", 0, "1 = show the grip sphere (a yellow ball, green while your left hand is inside it) to position it" );
+static CVAR_DEFINE_AUTO( vr_rl_grip_debug, "0", 0, "1 = show all the grab zones of the weapon you hold: two-hand grip (yellow), magazine well (blue), slide / bolt (purple), magazine pouch (orange). Each turns green while your left hand is inside" );
 static vec3_t rl_grip_center;
 static qboolean rl_grip_valid, rl_grip_inside;
 CVAR_DEFINE_AUTO( vr_rl_grip_radius, "12", FCVAR_ARCHIVE, "how close your left hand has to be to the gun for the left grip to hold it with two hands" );
@@ -111,7 +157,7 @@ static CVAR_DEFINE_AUTO( vr_rl_always_rack, "0", FCVAR_ARCHIVE, "1 = the bolt al
 static CVAR_DEFINE_AUTO( vr_rl_mute, "reload+clip+slide+bolt+rack+cock+charge+chamber+eject+insert+magin+magout", FCVAR_ARCHIVE, "sounds of the player's weapon whose file name contains one of these parts are muted while you reload by hand" );
 static CVAR_DEFINE_AUTO( vr_rl_mute_on, "0", 0, "(internal) the game's reload sounds are muted right now" );
 static CVAR_DEFINE_AUTO( vr_rl_ownsound, "", 0, "(internal) the reload sound we are playing, never muted" );
-static CVAR_DEFINE_AUTO( vr_rl_tune, "-1", 0, "position tuning: 0 = left hand with magazine, 1 = left hand on the bolt, 2 = right hand while reloading. -1 = off. Then change vr_rl_x/y/z/p/yw/r and run vr_rl_save" );
+static CVAR_DEFINE_AUTO( vr_rl_tune, "-1", 0, "position tuning (use vr_rl_adjust instead): 0 = left hand with magazine, 1 = left hand on the bolt, 2 = right hand while reloading. -1 = off" );
 static CVAR_DEFINE_AUTO( vr_rl_x, "0", 0, "tuning: forward (same directions as vr_vm_grip_x)" );
 static CVAR_DEFINE_AUTO( vr_rl_y, "0", 0, "tuning: left" );
 static CVAR_DEFINE_AUTO( vr_rl_z, "0", 0, "tuning: up" );
@@ -166,6 +212,12 @@ static struct
 	int		left_mode;	// what the left hand draw asked for last: 0 universal, 1 weapon with magazine, 2 weapon arm only
 	double		dbg_next;
 	qboolean	active;
+
+	const rl_sounds_t	*sounds;
+	int		rack_serial;
+	double		game_grace;	// the game's reload animation is waited for until then
+	vec3_t		lhand, pouch_pos;
+	qboolean	pouch_valid;
 } rl;
 
 static const float rl_zero[6];
@@ -268,29 +320,64 @@ static void RL_Pulse( qboolean on )
 	gEngfuncs.Cvar_SetValue( "vr_in_reload", on ? 1.0f : 0.0f );
 }
 
-// the game's own reload starts when the magazine comes out, so it runs while you do the manual part
+// the game's own reload starts when the magazine comes out, so it runs while you do the manual part (vr_rl_instant 0)
 static void RL_StartGameReload( void )
 {
 	rl.pulse_frames = 12;
 	RL_Pulse( true );
 }
 
-// a sound for a phase of the reload: set per weapon with vr_rl_sound <event> <path under sound/>
+// the manual part is done: the game's reload starts now and is ended at once (the engine does that, see IN_VRWeaponTick), so the
+// weapon is ready the moment you are
+static void RL_StartGameReloadInstant( void )
+{
+	gEngfuncs.Cvar_SetValue( "vr_in_reload_finish", 1.0f );
+	rl.pulse_frames = 12;
+	RL_Pulse( true );
+}
+
+// a short, light pulse in the left hand
+static void RL_Haptic( float microseconds )
+{
+	gEngfuncs.Cvar_SetValue( "vr_in_haptic_len", microseconds );
+	gEngfuncs.Cvar_SetValue( "vr_in_haptic", 1.0f );	// 100 * 0 (left hand) + 1 short pulse
+}
+
+// a sound for a phase of the reload: the weapon's own sound (see rl_sounds), or the one set with vr_rl_sound <event> <path under sound/>
 static void RL_Sound( int ev )
 {
-	char cmd[96];
+	char cmd[200];
+	const rl_seg_t *seg = NULL;
 
 	if( rl.snd[ev][0] )
 	{
-		gEngfuncs.Cvar_Set( "vr_rl_ownsound", rl.snd[ev] );
-		Q_snprintf( cmd, sizeof( cmd ), "play %s\n", rl.snd[ev] );
+		if( !Q_stricmp( rl.snd[ev], "none" ))
+			return;
+
+		Q_snprintf( cmd, sizeof( cmd ), "vr_playseg \"%s\" 0 0\n", rl.snd[ev] );
 		gEngfuncs.Cbuf_AddText( cmd );
+		return;
 	}
+
+	if( ev == RLE_MAGGRAB )
+		seg = &rl_uni_maggrab;
+	else if( ev == RLE_MAGDROP )
+		seg = &rl_uni_magdrop;
+	else if( rl.sounds && rl.sounds->ev[ev].path )
+		seg = &rl.sounds->ev[ev];
+
+	if( !seg )
+		return;
+
+	Q_snprintf( cmd, sizeof( cmd ), "vr_playseg \"%s\" %d %d\n", seg->path, seg->start, seg->end );
+	gEngfuncs.Cbuf_AddText( cmd );
 }
 
 static void RL_ForgetWeapon( void )
 {
 	rl.def = NULL;
+	rl.sounds = NULL;
+	rl.pouch_valid = false;
 	rl.state = RL_READY;
 	rl.twohand = false;
 	rl.fun_bolt = false;
@@ -333,7 +420,7 @@ static void RL_Sound_f( void )
 
 	if( gEngfuncs.Cmd_Argc() < 2 )
 	{
-		gEngfuncs.Con_Printf( "usage: vr_rl_sound <eject|maggrab|magin|boltback|boltfwd> [sound path under sound/, empty = none]\n" );
+		gEngfuncs.Con_Printf( "usage: vr_rl_sound <eject|maggrab|magin|boltback|boltfwd|magdrop> <sound path under sound/ | none>. (The weapons have their own sounds built in, this only replaces one.)\n" );
 		return;
 	}
 
@@ -347,6 +434,52 @@ static void RL_Sound_f( void )
 	}
 
 	gEngfuncs.Con_Printf( "unknown reload event '%s'\n", gEngfuncs.Cmd_Argv( 1 ));
+}
+
+// vr_rl_adjust: the three poses that can be positioned, with what to do next
+static void RL_Adjust_f( void )
+{
+	const char *what = gEngfuncs.Cmd_Argc() > 1 ? gEngfuncs.Cmd_Argv( 1 ) : "";
+
+	if( !rl.def || !rl.def->reload )
+	{
+		gEngfuncs.Con_Printf( "Hold a weapon that has manual reloading (and vr_rl_manual 1) first.\n" );
+		return;
+	}
+
+	if( !Q_stricmp( what, "mag" ))
+	{
+		gEngfuncs.Cvar_SetValue( "vr_rl_tune", 0.0f );
+		gEngfuncs.Con_Printf( "Adjusting: the LEFT hand holding the MAGAZINE. It is shown at your left controller all the time now.\n" );
+	}
+	else if( !Q_stricmp( what, "slide" ))
+	{
+		gEngfuncs.Cvar_SetValue( "vr_rl_tune", 1.0f );
+		gEngfuncs.Con_Printf( "Adjusting: the LEFT hand on the SLIDE / bolt. It is shown on the weapon, at the slide, all the time now.\n" );
+	}
+	else if( !Q_stricmp( what, "gun" ))
+	{
+		gEngfuncs.Cvar_SetValue( "vr_rl_tune", 2.0f );
+		gEngfuncs.Con_Printf( "Adjusting: the weapon in the RIGHT hand while you reload.\n" );
+	}
+	else if( !Q_stricmp( what, "off" ))
+	{
+		gEngfuncs.Cvar_SetValue( "vr_rl_tune", -1.0f );
+		gEngfuncs.Con_Printf( "Adjusting is off.\n" );
+		return;
+	}
+	else
+	{
+		gEngfuncs.Con_Printf( "usage: vr_rl_adjust <mag|slide|gun|off>\n" );
+		return;
+	}
+
+	gEngfuncs.Con_Printf( "Now change these until it looks right (units are model units, degrees for the angles), then save:\n"
+		"  vr_rl_x   forward (+) / back (-)        vr_rl_p   pitch\n"
+		"  vr_rl_y   left (+) / right (-)          vr_rl_yw  yaw\n"
+		"  vr_rl_z   up (+) / down (-)             vr_rl_r   roll\n"
+		"  vr_rl_save   (saves for %s, together with the other two poses)\n"
+		"  vr_rl_adjust off   when you are done\n", rl.base );
 }
 
 static void RL_Save_f( void )
@@ -446,6 +579,15 @@ static void RL_CheckWeapon( void )
 		if( !Q_stricmp( rl_defs[i].model, base ))
 		{
 			rl.def = &rl_defs[i];
+			break;
+		}
+	}
+
+	for( i = 0; i < RL_SOUNDS_COUNT; i++ )
+	{
+		if( !Q_stricmp( rl_sounds[i].model, base ))
+		{
+			rl.sounds = &rl_sounds[i];
 			break;
 		}
 	}
@@ -735,6 +877,17 @@ static void RL_Finish( void )
 	rl.fun_bolt = false;
 	rl.unseen_since = 0.0;
 
+	if( vr_rl_instant.value )
+	{
+		// the game's reload starts now and is ended at once. The pose stays still for the moment it takes the game to show it
+		RL_StartGameReloadInstant();
+		rl.game_start = gp_cl->time;
+		rl.game_grace = gp_cl->time + 0.35;
+		rl.seen_reload = true;
+		RL_SetState( RL_GAME );
+		return;
+	}
+
 	if( RL_LabelHas( rl.obs, "reload" ))
 	{
 		rl.game_start = gp_cl->time;
@@ -763,7 +916,10 @@ static void RL_Eject( qboolean empty_now, rl_state_t next )
 	rl.bolt_back_seen = false;
 	rl.mag_clear = false;
 	rl.eject_time = gp_cl->time;
-	RL_StartGameReload();
+
+	if( !vr_rl_instant.value )
+		RL_StartGameReload();
+
 	RL_Sound( RLE_EJECT );
 	RL_SetState( next );
 }
@@ -858,7 +1014,23 @@ void VR_ReloadTick( void )
 		return;
 	}
 
-	empty_now = RL_LabelHas( rl.obs, "noshot" ) || RL_LabelHas( rl.obs, "empty" ) || RL_LabelHas( rl.obs, "dry" ) || RL_LabelHas( rl.obs, "nomag" );
+	// empty? The game's own weapon object knows exactly (vr_in_clip). Without it, the animation says
+	{
+		static cvar_t *cv_clip;
+		int clip = -1;
+
+		if( !cv_clip )
+			cv_clip = gEngfuncs.pfnGetCvarPointer( "vr_in_clip" );
+
+		if( cv_clip )
+			clip = (int)cv_clip->value;
+
+		if( clip >= 0 )
+			empty_now = ( clip == 0 );
+		else empty_now = RL_LabelHas( rl.obs, "noshot" ) || RL_LabelHas( rl.obs, "empty" ) || RL_LabelHas( rl.obs, "dry" ) || RL_LabelHas( rl.obs, "nomag" );
+	}
+
+	VectorCopy( lpos, rl.lhand );
 
 	// two hands on the gun
 	RL_GripPoint( grip_pt );
@@ -941,6 +1113,9 @@ void VR_ReloadTick( void )
 		pouch[2] = head[2] - vr_rl_pouch_down.value;
 	}
 
+	VectorCopy( pouch, rl.pouch_pos );
+	rl.pouch_valid = true;
+
 	// the game may be doing a reload on its own (an empty gun, a keyboard key): hold the pose still for it
 	// the game plays a different reload animation when the gun was empty: that tells us even if the shooting
 	// animations of this gun have no telltale name
@@ -1009,6 +1184,7 @@ void VR_ReloadTick( void )
 		{
 			rl.mag_clear = true;
 			RL_Sound( RLE_MAGGRAB );
+			RL_Haptic( 1200.0f );
 			RL_SetState( RL_HOLDMAG );
 		}
 		break;
@@ -1029,6 +1205,7 @@ void VR_ReloadTick( void )
 		{
 			// it goes in
 			RL_Sound( RLE_MAGIN );
+			RL_Haptic( 2000.0f );
 			rl.need_release = true;
 
 			if( !rl.was_empty || rl.def->rule == RULE_NONE )
@@ -1044,6 +1221,7 @@ void VR_ReloadTick( void )
 		else if( !holding )
 		{
 			// let go in the air: it is gone, take another
+			RL_Sound( RLE_MAGDROP );
 			RL_SetState( RL_NOMAG );
 		}
 		break;
@@ -1082,6 +1260,10 @@ void VR_ReloadTick( void )
 		{
 			rl.bolt_back_seen = true;
 			RL_Sound( RLE_BOLTBACK );
+			RL_Haptic( 1800.0f );
+
+			// a slide pulled back throws a round out of the weapon (the engine takes it out of the weapon, see IN_VRWeaponTick)
+			gEngfuncs.Cvar_SetValue( "vr_in_rack", (float)( ++rl.rack_serial ));
 		}
 
 		if( !( buttons & ( 1 << RLB_LTRIGGER )))
@@ -1112,7 +1294,7 @@ void VR_ReloadTick( void )
 		{
 			rl.unseen_since = 0.0;
 		}
-		else
+		else if( gp_cl->time >= rl.game_grace )
 		{
 			if( !rl.unseen_since )
 				rl.unseen_since = gp_cl->time;
@@ -1175,6 +1357,7 @@ void VR_ReloadTick( void )
 void VR_ReloadInitCvars( void )
 {
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_manual );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_instant );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_debug );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pouch_down );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pouch_side );
@@ -1199,6 +1382,7 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_p );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_yw );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_r );
+	gEngfuncs.Cmd_AddCommand( "vr_rl_adjust", RL_Adjust_f, "vr_rl_adjust <mag|slide|gun|off>: move the left hand that holds the magazine, the left hand on the slide, or the right hand while reloading (then vr_rl_x/y/z/p/yw/r, then vr_rl_save)" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_save", RL_Save_f, "save the reload hand positions (vr_rl_tune) for the weapon you hold" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_sound", RL_Sound_f, "vr_rl_sound <eject|maggrab|magin|boltback|boltfwd> <sound path>: sound for a phase of the reload (saved with vr_rl_save)" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_set", RL_Set_f, "(used by the saved file) vr_rl_set <slot> x y z pitch yaw roll" );
@@ -1210,20 +1394,12 @@ qboolean VR_GripDebug( void )
 	return vr_rl_grip_debug.value != 0.0f && rl_grip_valid && rl.active;
 }
 
-void VR_DrawGripSphere( void )
+// one sphere, as three circles
+static void RL_DrawZone( const vec3_t center, float r, qboolean inside, float cr, float cg, float cb )
 {
 	int axis, i;
-	float r = vr_rl_grip_radius.value;
-	vec3_t center;
 
-	if( !VR_GripDebug())
-		return;
-
-	// where the sphere is NOW (see RL_GripPoint)
-	RL_GripPoint( center );
-
-	pglLineWidth( 2.0f );
-	pglColor4f( rl_grip_inside ? 0.2f : 1.0f, 1.0f, 0.1f, 1.0f );
+	pglColor4f( inside ? 0.2f : cr, inside ? 1.0f : cg, inside ? 0.2f : cb, 1.0f );
 
 	for( axis = 0; axis < 3; axis++ )
 	{
@@ -1241,5 +1417,33 @@ void VR_DrawGripSphere( void )
 		}
 
 		pglEnd();
+	}
+}
+
+// all the zones of the weapon in your hand: the two-hand grip (yellow), the magazine well (blue), the slide / bolt (purple) and the
+// magazine pouch (orange). A zone turns green while your left hand is inside it
+void VR_DrawGripSphere( void )
+{
+	vec3_t center;
+
+	if( !VR_GripDebug())
+		return;
+
+	// where the sphere is NOW (see RL_GripPoint)
+	RL_GripPoint( center );
+
+	pglLineWidth( 2.0f );
+	RL_DrawZone( center, vr_rl_grip_radius.value, rl_grip_inside, 1.0f, 1.0f, 0.1f );
+
+	if( rl.def && rl.def->reload && vr_rl_manual.value )
+	{
+		if( rl.zone_have[RLZ_MAG] )
+			RL_DrawZone( rl.zone[RLZ_MAG], vr_rl_mag_radius.value, RL_Dist( rl.lhand, rl.zone[RLZ_MAG] ) < vr_rl_mag_radius.value, 0.2f, 0.6f, 1.0f );
+
+		if( rl.def->rule != RULE_NONE && rl.zone_have[RLZ_BOLT] )
+			RL_DrawZone( rl.zone[RLZ_BOLT], vr_rl_bolt_radius.value, RL_Dist( rl.lhand, rl.zone[RLZ_BOLT] ) < vr_rl_bolt_radius.value, 0.8f, 0.3f, 1.0f );
+
+		if( rl.pouch_valid )
+			RL_DrawZone( rl.pouch_pos, vr_rl_pouch_radius.value, RL_Dist( rl.lhand, rl.pouch_pos ) < vr_rl_pouch_radius.value, 1.0f, 0.55f, 0.1f );
 	}
 }

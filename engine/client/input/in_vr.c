@@ -20,6 +20,7 @@ key presses and the mouse cursor for menus.
 #include "platform/platform.h"
 #include "vgui_draw.h"
 #include "cl_tent.h"
+#include "server.h"	// the weapon objects of the game DLL (the game runs in this process)
 
 // published by the renderer each frame, not meant to be set by hand
 static CVAR_DEFINE_AUTO( vr_in_active, "0", 0, "(internal) VR controllers are active" );
@@ -93,6 +94,9 @@ static CVAR_DEFINE_AUTO( vr_in_clothes, "0", 0, "(internal) the wardrobe of the 
 static CVAR_DEFINE_AUTO( vr_in_padlock, "0", 0, "(internal) the padlock (the game's combination lock menu) is open: the VR menu panel is shown at once and zoomed to its buttons" );
 static double vr_padlock_time;
 static qboolean vr_padlock_seen;
+static CVAR_DEFINE_AUTO( vr_in_reload_finish, "0", 0, "(internal) a manual reload is done and the reload key was pressed: let the game finish its own reload at once" );
+static CVAR_DEFINE_AUTO( vr_in_rack, "0", 0, "(internal) counts the times a slide / bolt was pulled back: each one throws a round out of the weapon" );
+static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
 static double vr_clothes_time;
 static qboolean vr_clothes_seen;
 static CVAR_DEFINE_AUTO( vr_in_ourmenu, "0", 0, "(internal) the mod's own pause menu is open (the panel is not scaled up then)" );
@@ -537,6 +541,143 @@ qboolean IN_VRActive( void )
 	return Cvar_VariableInteger( "vr_enable" ) != 0;
 }
 
+/*
+===============
+The weapon objects of the game (hl.dll)
+
+The game runs in this process, so the weapon in your hand can be read and changed here. Offsets are those of Cry of Fear's own hl.dll,
+all of them in the base class every weapon is made from (CBasePlayerWeapon), found in the decompile:
+	+352	the player that holds it
+	+360	its id (the number the CurWeapon message carries)
+	+460, +464, +468, +472	time of the next primary attack, next secondary attack, (a third one), next idle
+	+484	rounds in the clip
+	+496	a reload is going on
+and in the player (CBasePlayer):
+	+776	time of the next attack (the game ends a reload when this has passed: CBasePlayerWeapon::ItemPostFrame)
+The reload of a weapon takes as long as its reload animation because the weapon sets those times to now + the length of the animation
+(sub_10120210). When the manual reload (gl_vr_reload.c) is done, the game's own reload is started and these times are set to
+"now": the game ends it a moment later by itself, with its own rules for how many rounds go from your supply into the clip.
+===============
+*/
+#define CBW_PLAYER	352
+#define CBW_ID		360
+#define CBW_NEXT_PRIMARY	460
+#define CBW_NEXT_SECONDARY	464
+#define CBW_NEXT_UNK	468
+#define CBW_NEXT_IDLE	472
+#define CBW_CLIP	484
+#define CBW_INRELOAD	496
+#define CBP_NEXT_ATTACK	776
+
+// the weapon in the player's hand (and the player), or NULL. Only the weapons of a game that runs in this process
+static byte *IN_VRActiveWeapon( byte **player_out )
+{
+	byte *player;
+	int i, first;
+
+	if( sv.state != ss_active || !svgame.edicts || svs.maxclients < 1 || vr_cur_weapon < 0 )
+		return NULL;
+
+	player = (byte *)svgame.edicts[1].pvPrivateData;
+
+	if( !player )
+		return NULL;
+
+	first = svs.maxclients + 1;
+
+	for( i = first; i < svgame.numEntities; i++ )
+	{
+		const edict_t *e = &svgame.edicts[i];
+		byte *w;
+
+		if( e->free || !e->pvPrivateData || !e->v.classname )
+			continue;
+
+		if( Q_strncmp( SV_GetString( e->v.classname ), "weapon_", 7 ))
+			continue;
+
+		w = (byte *)e->pvPrivateData;
+
+		if( *(byte **)( w + CBW_PLAYER ) != player || *(int *)( w + CBW_ID ) != vr_cur_weapon )
+			continue;
+
+		if( player_out )
+			*player_out = player;
+
+		return w;
+	}
+
+	return NULL;
+}
+
+static void IN_VRWeaponTick( void )
+{
+	static double finish_since;
+	static int rack_seen, clip_shown = -2;
+	byte *player = NULL, *w;
+	int clip = -1;
+
+	if( vr_cur_weapon < 0 )
+		return;
+
+	w = IN_VRActiveWeapon( &player );
+
+	// the rounds the game says are in the weapon: the reload by hand knows from this whether the weapon was empty
+	if( w )
+		clip = *(int *)( w + CBW_CLIP );
+
+	if( clip != clip_shown )
+	{
+		clip_shown = clip;
+		Cvar_DirectSetValue( &vr_in_clip, (float)clip );
+	}
+
+	// a slide / bolt was pulled back: a round comes out of the weapon
+	if( (int)vr_in_rack.value != rack_seen )
+	{
+		rack_seen = (int)vr_in_rack.value;
+
+		if( w && clip > 0 && !*(int *)( w + CBW_INRELOAD ))
+		{
+			*(int *)( w + CBW_CLIP ) = clip - 1;
+
+			if( Cvar_VariableInteger( "vr_rl_debug" ))
+				Con_Printf( "VR reload: a round came out with the slide (%d -> %d)\n", clip, clip - 1 );
+		}
+	}
+
+	// the manual reload is done: end the game's reload as soon as it has begun
+	if( vr_in_reload_finish.value >= 0.5f )
+	{
+		if( !finish_since )
+			finish_since = host.realtime;
+
+		if( w && *(int *)( w + CBW_INRELOAD ))
+		{
+			*(float *)( player + CBP_NEXT_ATTACK ) = 0.0f;
+			*(float *)( w + CBW_NEXT_PRIMARY ) = 0.0f;
+			*(float *)( w + CBW_NEXT_SECONDARY ) = 0.0f;
+			*(float *)( w + CBW_NEXT_UNK ) = 0.0f;
+			*(float *)( w + CBW_NEXT_IDLE ) = 0.0f;
+			Cvar_DirectSetValue( &vr_in_reload_finish, 0.0f );
+			finish_since = 0.0;
+
+			if( Cvar_VariableInteger( "vr_rl_debug" ))
+				Con_Printf( "VR reload: the game's reload was ended at once\n" );
+		}
+		else if( host.realtime - finish_since > 1.0 )
+		{
+			// the game did not start a reload (full clip, no rounds left): nothing to end
+			Cvar_DirectSetValue( &vr_in_reload_finish, 0.0f );
+			finish_since = 0.0;
+
+			if( Cvar_VariableInteger( "vr_rl_debug" ))
+				Con_Printf( "VR reload: the game did not start a reload (full clip or no rounds left)\n" );
+		}
+	}
+	else finish_since = 0.0;
+}
+
 // The wardrobe and the padlock count as open from their message until the menu (the mouse cursor) has been seen and is gone
 // again. realmenu is what the engine says about the menu without these two
 static void IN_VRClothesUpdate( float realmenu )
@@ -816,6 +957,9 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_key_fist );
 	Cvar_RegisterVariable( &vr_in_menu );
 	Cvar_RegisterVariable( &vr_in_clothes );
+	Cvar_RegisterVariable( &vr_in_reload_finish );
+	Cvar_RegisterVariable( &vr_in_rack );
+	Cvar_RegisterVariable( &vr_in_clip );
 	Cvar_RegisterVariable( &vr_in_padlock );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );
@@ -1614,6 +1758,7 @@ void IN_VRMenuFrame( void )
 	float realmenu = ( cls.key_dest != key_game || host.mouse_visible || vr_menu_page ) ? 1.0f : 0.0f;
 	float menu;
 
+	IN_VRWeaponTick();
 	IN_VRClothesUpdate( realmenu );
 	// (the padlock is shown at once, also in the moments before the game shows its mouse cursor)
 	menu = ( realmenu > 0.5f || vr_in_padlock.value > 0.5f ) ? 1.0f : 0.0f;

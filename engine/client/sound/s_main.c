@@ -742,8 +742,8 @@ static qboolean S_VRMuted( int ent, int chan, const sfx_t *sfx )
 	if( ent != cl.playernum + 1 && ent != cl.viewentity && ent != snd.entnum )
 		return false;
 
-	// the sounds we play ourselves are never muted
-	if( own && own->string[0] && Q_stristr( sfx->name, own->string ))
+	// the sounds we play ourselves are never muted (the pieces of sounds cut by vr_playseg, and the one in vr_rl_ownsound)
+	if( !Q_strncmp( sfx->name, "@seg:", 5 ) || ( own && own->string[0] && Q_stristr( sfx->name, own->string )))
 		return false;
 
 	// while you reload by hand nothing else comes from your weapon or items anyway
@@ -1862,6 +1862,128 @@ console functions
 
 ===============================================================================
 */
+/*
+===============
+S_VRPlaySeg_f
+
+vr_playseg <sound path>[|<other path>] [start] [end] [volume]
+
+Plays a part of a sound file, for the VR reloading (the game keeps both the sound of a slide going back and of it going forward in
+one file, for instance). start and end are in hundredths of a second ("00:00:28" is 28), 0 0 (or nothing) is the whole file. The
+part is cut out once, into a sound of its own whose name begins with @seg: (those are never muted while a manual reload is going on),
+with a short fade in and out so that the cut cannot click. The files themselves are never touched. A path can have an alternative
+after a |, used when the first file is not there.
+===============
+*/
+static void S_VRPlaySeg_f( void )
+{
+	char	list[128], name[MAX_QPATH], *path, *alt;
+	int	start = 0, end = 0;
+	float	volume = VOL_NORM;
+	sfx_t	*sfx, *src;
+	wavdata_t	*w, *sc;
+	uint	s0, s1, count, i, fade;
+	size_t	bytes, frame;
+	qboolean	incache = false;
+
+	if( Cmd_Argc() < 2 || !snd.initialized )
+	{
+		Con_Printf( S_USAGE "vr_playseg <sound path> [start] [end] [volume]  (start, end in hundredths of a second)\n" );
+		return;
+	}
+
+	Q_strncpy( list, Cmd_Argv( 1 ), sizeof( list ));
+	path = list;
+
+	// the first of the paths that exists
+	while(( alt = Q_strchr( path, '|' )) != NULL )
+	{
+		*alt = 0;
+
+		if( FS_FileExists( va( DEFAULT_SOUNDPATH "%s", path ), false ))
+			break;
+
+		path = alt + 1;
+	}
+
+	if( Cmd_Argc() > 2 ) start = Q_max( 0, Q_atoi( Cmd_Argv( 2 )));
+	if( Cmd_Argc() > 3 ) end = Q_max( 0, Q_atoi( Cmd_Argv( 3 )));
+	if( Cmd_Argc() > 4 ) volume = bound( 0.0f, Q_atof( Cmd_Argv( 4 )), 1.0f );
+
+	Q_snprintf( name, sizeof( name ), "@seg:%s:%d:%d", path, start, end );
+	sfx = S_FindName( name, &incache );
+
+	if( !sfx )
+		return;
+
+	if( !sfx->cache )
+	{
+		src = S_FindName( path, NULL );
+		w = src ? S_LoadSound( src ) : NULL;
+
+		// only plain PCM can be cut; anything else is played whole
+		if( !w || w->type != WF_PCMDATA || w->samples < 16 || ( w->width != 1 && w->width != 2 ) || w->channels < 1 )
+		{
+			S_StartLocalSound( path, volume, false );
+			return;
+		}
+
+		s0 = (uint)( (double)start * w->rate / 100.0 );
+		s1 = end > 0 ? (uint)( (double)end * w->rate / 100.0 ) : w->samples;
+
+		if( s0 >= w->samples ) s0 = 0;
+		if( s1 > w->samples ) s1 = w->samples;
+		if( s1 <= s0 + 8 ) s1 = w->samples;
+
+		count = s1 - s0;
+		frame = w->width * w->channels;
+		bytes = count * frame;
+
+		sc = Mem_Calloc( sndpool, sizeof( wavdata_t ) + bytes );
+		sc->size = bytes;
+		sc->samples = count;
+		sc->type = w->type;
+		sc->flags = w->flags & ~( SOUND_LOOPED | SOUND_STREAM );
+		sc->rate = w->rate;
+		sc->width = w->width;
+		sc->channels = w->channels;
+		memcpy( sc->buffer, w->buffer + s0 * frame, bytes );
+
+		// 1 ms in, 8 ms out
+		for( fade = 0; fade < 2; fade++ )
+		{
+			uint len = Q_max( 2u, (uint)( w->rate * ( fade ? 0.008 : 0.001 )));
+
+			if( len > count / 2 ) len = count / 2;
+
+			for( i = 0; i < len; i++ )
+			{
+				float gain = (float)i / len;
+				uint at = fade ? ( count - 1 - i ) : i;
+				uint ch;
+
+				for( ch = 0; ch < w->channels; ch++ )
+				{
+					if( w->width == 2 )
+					{
+						short *v = (short *)sc->buffer + at * w->channels + ch;
+						*v = (short)( *v * gain );
+					}
+					else
+					{
+						byte *v = sc->buffer + at * w->channels + ch;
+						*v = (byte)( 128 + ( (int)*v - 128 ) * gain );
+					}
+				}
+			}
+		}
+
+		sfx->cache = sc;
+	}
+
+	S_StartLocalSound( name, volume, false );
+}
+
 static void S_Play_f( void )
 {
 	if( Cmd_Argc() == 1 )
@@ -2177,6 +2299,7 @@ qboolean S_Init( void )
 	}
 
 	Cmd_AddCommand( "play", S_Play_f, "playing a specified sound file" );
+	Cmd_AddCommand( "vr_playseg", S_VRPlaySeg_f, "vr_playseg <sound> [start] [end] [volume]: play a part of a sound file (start and end in hundredths of a second)" );
 	Cmd_AddCommand( "play2", S_Play2_f, "playing a group of specified sound files" ); // nehahra stuff
 	Cmd_AddCommand( "playvol", S_PlayVol_f, "playing a specified sound file with specified volume" );
 	Cmd_AddCommand( "stopsound", S_StopSound_f, "stop all sounds" );
