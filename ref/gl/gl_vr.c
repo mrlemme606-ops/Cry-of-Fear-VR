@@ -2009,6 +2009,9 @@ qboolean VR_DualCutPlane( vec3_t n, vec3_t c )
 	return true;
 }
 
+static vec3_t vr_rl_cut_f, vr_rl_cut_l, vr_rl_cut_u;	// the basis of the weapon, for the cut of the left hand on the slide
+static qboolean vr_rl_cut_basis;
+
 void VR_ViewModelClip( qboolean on )
 {
 	GLdouble eq[4];
@@ -2026,6 +2029,27 @@ void VR_ViewModelClip( qboolean on )
 	cp = DEG2RAD( vr_dual_pass ? vr_dual_cut_pitch.value : ( vr_left_pass ? vr_lh_cut_pitch.value : vr_vm_cut_pitch.value ));
 	cy = DEG2RAD( vr_dual_pass ? vr_dual_cut_yaw.value : ( vr_left_pass ? vr_lh_cut_yaw.value : vr_vm_cut_yaw.value ));
 
+	// the left hand drawn from the weapon's model by the manual reload: its own cut, and no cut at all for a magazine that fell
+	{
+		float rcut, rcp, rcy;
+		qboolean roff, rbasis;
+
+		if( vr_left_pass && !vr_lfist_pass && VR_ReloadCut( &rcut, &rcp, &rcy, &roff, &rbasis, vr_rl_cut_f, vr_rl_cut_l, vr_rl_cut_u ))
+		{
+			if( roff )
+			{
+				pglDisable( GL_CLIP_PLANE0 );
+				return;
+			}
+
+			cut = rcut;
+			cp = DEG2RAD( rcp );
+			cy = DEG2RAD( rcy );
+			vr_rl_cut_basis = rbasis;
+		}
+		else vr_rl_cut_basis = false;
+	}
+
 	// the mirrored fist: the cut of the right fist, reflected (the yaw turns the other way)
 	if( vr_lfist_pass )
 	{
@@ -2041,6 +2065,14 @@ void VR_ViewModelClip( qboolean on )
 		VectorCopy( vr.hand[hnd].fwd, hf );
 		VectorCopy( vr.hand[hnd].left, hl );
 		VectorCopy( vr.hand[hnd].up, hu );
+
+		// the hand on the slide: the arm cut follows the weapon it is glued to
+		if( vr_rl_cut_basis )
+		{
+			VectorCopy( vr_rl_cut_f, hf );
+			VectorCopy( vr_rl_cut_l, hl );
+			VectorCopy( vr_rl_cut_u, hu );
+		}
 
 		// While the left hand grips the weapon, the weapon is turned by both hands and the arm turns with it. The cut then
 		// follows the weapon (its two-hand direction), not the controller, which can point anywhere meanwhile

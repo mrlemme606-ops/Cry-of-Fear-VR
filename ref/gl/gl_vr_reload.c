@@ -23,6 +23,8 @@ the Free Software Foundation, either version 3 of the License, or
 #include "gl_vr.h"
 #include "xash3d_mathlib.h"
 
+#define PM_WORLD_ONLY	0x00000008	// trace against the world only (from pm_defs.h)
+
 // bit layout of vr_in_buttons / vr_in_mask (must match gl_vr_input.c and engine/client/input/in_vr.c)
 enum
 {
@@ -161,11 +163,16 @@ static CVAR_DEFINE_AUTO( vr_rl_tune, "-1", 0, "position tuning (use vr_rl_adjust
 static CVAR_DEFINE_AUTO( vr_rl_x, "0", 0, "tuning: forward (same directions as vr_vm_grip_x)" );
 static CVAR_DEFINE_AUTO( vr_rl_y, "0", 0, "tuning: left" );
 static CVAR_DEFINE_AUTO( vr_rl_z, "0", 0, "tuning: up" );
-static CVAR_DEFINE_AUTO( vr_rl_p, "0", 0, "tuning: pitch degrees" );
-static CVAR_DEFINE_AUTO( vr_rl_yw, "0", 0, "tuning: yaw degrees" );
-static CVAR_DEFINE_AUTO( vr_rl_r, "0", 0, "tuning: roll degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_pitch, "0", 0, "tuning: pitch degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_yaw, "0", 0, "tuning: yaw degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_roll, "0", 0, "tuning: roll degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_scale, "1", 0, "tuning: size of the left hand model, 1 = the size of the weapon in the right hand (vr_vm_scale)" );
+static CVAR_DEFINE_AUTO( vr_rl_cut, "0", 0, "tuning: how far behind the wrist the arm is cut off" );
+static CVAR_DEFINE_AUTO( vr_rl_cut_pitch, "0", 0, "tuning: tilt of the arm cut, pitch degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_cut_yaw, "0", 0, "tuning: tilt of the arm cut, yaw degrees" );
 
 #define RL_TUNE_SLOTS	3
+#define RL_TUNE_VALS	10	// x y z pitch yaw roll, scale, cut, cut pitch, cut yaw
 
 static struct
 {
@@ -206,7 +213,7 @@ static struct
 	float		pouch_yaw;
 	qboolean	pouch_init;
 
-	float		ofs[RL_TUNE_SLOTS][6];
+	float		ofs[RL_TUNE_SLOTS][RL_TUNE_VALS];
 	int		tune_prev;
 	int		prev_buttons;
 	int		left_mode;	// what the left hand draw asked for last: 0 universal, 1 weapon with magazine, 2 weapon arm only
@@ -218,6 +225,22 @@ static struct
 	double		game_grace;	// the game's reload animation is waited for until then
 	vec3_t		lhand, pouch_pos;
 	qboolean	pouch_valid;
+
+	// the rounds of the magazine that was taken out of the gun: they come back when that magazine is put back in
+	int		own_clip;
+	qboolean	own_valid, holding_own;
+	double		own_grab_until;
+	qboolean	bolt_fwd_sounded;
+	qboolean	rack_done;	// the slide / bolt was pulled all the way back during this grab
+
+	// the left hand model as it is drawn (for the arm cut), and a magazine that was let go of
+	vec3_t		left_org, left_ang;
+	vec3_t		lprev, lvel;
+	double		lprev_time;
+	qboolean	drop_pass;
+	qboolean	drop_active, drop_hit;
+	vec3_t		drop_pos, drop_vel, drop_ang, drop_spin;
+	double		drop_last, drop_end;
 } rl;
 
 static const float rl_zero[6];
@@ -304,6 +327,8 @@ static float RL_Travel( void )
 	return rl.def ? rl.def->travel * bound( 0.1f, vr_rl_travel_scale.value, 5.0f ) : 0.0f;
 }
 
+static void RL_RestoreOwnClip( void );
+
 static void RL_SetState( rl_state_t s )
 {
 	if( rl.state == s )
@@ -313,6 +338,24 @@ static void RL_SetState( rl_state_t s )
 		gEngfuncs.Con_Printf( "VR reload: %s -> %s\n", rl_state_names[rl.state], rl_state_names[s] );
 
 	rl.state = s;
+
+	// given up half way (the weapon was put away, a menu opened): the magazine that is out goes back as it was
+	if( s == RL_READY && rl.own_valid )
+		RL_RestoreOwnClip();
+}
+
+// the rounds of the magazine that was taken out go back into the weapon (the magazine was put back, or the reload was given up)
+static void RL_RestoreOwnClip( void )
+{
+	if( !rl.own_valid )
+		return;
+
+	rl.own_valid = false;
+	rl.holding_own = false;
+	gEngfuncs.Cvar_SetValue( "vr_in_clip_set", (float)rl.own_clip );
+
+	if( vr_rl_debug.value )
+		gEngfuncs.Con_Printf( "VR reload: the magazine is back, %d rounds\n", rl.own_clip );
 }
 
 static void RL_Pulse( qboolean on )
@@ -343,34 +386,74 @@ static void RL_Haptic( float microseconds )
 	gEngfuncs.Cvar_SetValue( "vr_in_haptic", 1.0f );	// 100 * 0 (left hand) + 1 short pulse
 }
 
-// a sound for a phase of the reload: the weapon's own sound (see rl_sounds), or the one set with vr_rl_sound <event> <path under sound/>
-static void RL_Sound( int ev )
+// a sound for a phase of the reload: the weapon's own sound (see rl_sounds), or the one set with vr_rl_sound <event> <path under sound/>.
+// With a position the sound comes from that place in the world (a magazine that hit the floor), otherwise from the hands
+static void RL_SoundAt( int ev, const float *pos )
 {
-	char cmd[200];
+	char cmd[260], where[80] = "";
 	const rl_seg_t *seg = NULL;
+	const char *path;
+	int start = 0, end = 0;
+
+	if( pos )
+		Q_snprintf( where, sizeof( where ), " 1 %g %g %g", pos[0], pos[1], pos[2] );
 
 	if( rl.snd[ev][0] )
 	{
 		if( !Q_stricmp( rl.snd[ev], "none" ))
 			return;
 
-		Q_snprintf( cmd, sizeof( cmd ), "vr_playseg \"%s\" 0 0\n", rl.snd[ev] );
-		gEngfuncs.Cbuf_AddText( cmd );
-		return;
+		path = rl.snd[ev];
+	}
+	else
+	{
+		if( ev == RLE_MAGGRAB )
+			seg = &rl_uni_maggrab;
+		else if( ev == RLE_MAGDROP )
+			seg = &rl_uni_magdrop;
+		else if( rl.sounds && rl.sounds->ev[ev].path )
+			seg = &rl.sounds->ev[ev];
+
+		if( !seg )
+			return;
+
+		path = seg->path;
+		start = seg->start;
+		end = seg->end;
 	}
 
-	if( ev == RLE_MAGGRAB )
-		seg = &rl_uni_maggrab;
-	else if( ev == RLE_MAGDROP )
-		seg = &rl_uni_magdrop;
-	else if( rl.sounds && rl.sounds->ev[ev].path )
-		seg = &rl.sounds->ev[ev];
-
-	if( !seg )
-		return;
-
-	Q_snprintf( cmd, sizeof( cmd ), "vr_playseg \"%s\" %d %d\n", seg->path, seg->start, seg->end );
+	Q_snprintf( cmd, sizeof( cmd ), "vr_playseg \"%s\" %d %d%s\n", path, start, end, where );
 	gEngfuncs.Cbuf_AddText( cmd );
+
+	if( vr_rl_debug.value )
+		gEngfuncs.Con_Printf( "VR reload: sound '%s' -> %s %d-%d%s\n", rl_event_names[ev], path, start, end, pos ? " (from the world)" : "" );
+}
+
+static void RL_Sound( int ev )
+{
+	RL_SoundAt( ev, NULL );
+}
+
+// scale 1 and the arm cut of the universal left hand until the weapon has its own
+static void RL_DefaultOfs( void )
+{
+	static cvar_t *c_cut, *c_cp, *c_cy;
+	int slot;
+
+	if( !c_cut )
+	{
+		c_cut = gEngfuncs.pfnGetCvarPointer( "vr_lh_arm_cut" );
+		c_cp = gEngfuncs.pfnGetCvarPointer( "vr_lh_cut_pitch" );
+		c_cy = gEngfuncs.pfnGetCvarPointer( "vr_lh_cut_yaw" );
+	}
+
+	for( slot = 0; slot < RL_TUNE_SLOTS; slot++ )
+	{
+		rl.ofs[slot][6] = 1.0f;
+		rl.ofs[slot][7] = c_cut ? c_cut->value : 0.0f;
+		rl.ofs[slot][8] = c_cp ? c_cp->value : 0.0f;
+		rl.ofs[slot][9] = c_cy ? c_cy->value : 0.0f;
+	}
 }
 
 static void RL_ForgetWeapon( void )
@@ -387,6 +470,10 @@ static void RL_ForgetWeapon( void )
 	memset( rl.zone_have, 0, sizeof( rl.zone_have ));
 	memset( rl.acc_n, 0, sizeof( rl.acc_n ));
 	memset( rl.ofs, 0, sizeof( rl.ofs ));
+	RL_DefaultOfs();
+	rl.own_valid = false;
+	rl.holding_own = false;
+	rl.drop_active = false;
 	RL_Pulse( false );
 }
 
@@ -399,7 +486,7 @@ static void RL_Set_f( void )
 
 	if( gEngfuncs.Cmd_Argc() < 8 )
 	{
-		gEngfuncs.Con_Printf( "usage: vr_rl_set <0-2> <x> <y> <z> <pitch> <yaw> <roll>\n" );
+		gEngfuncs.Con_Printf( "usage: vr_rl_set <0-2> <x> <y> <z> <pitch> <yaw> <roll> [scale cut cutpitch cutyaw]\n" );
 		return;
 	}
 
@@ -410,6 +497,13 @@ static void RL_Set_f( void )
 
 	for( i = 0; i < 6; i++ )
 		rl.ofs[slot][i] = Q_atof( gEngfuncs.Cmd_Argv( 2 + i ));
+
+	// (older files do not have these four: the defaults stay)
+	if( gEngfuncs.Cmd_Argc() >= 12 )
+	{
+		for( i = 6; i < RL_TUNE_VALS; i++ )
+			rl.ofs[slot][i] = Q_atof( gEngfuncs.Cmd_Argv( 2 + i ));
+	}
 
 	rl.tune_prev = -2;	// reload the tuning cvars from the table
 }
@@ -474,11 +568,13 @@ static void RL_Adjust_f( void )
 		return;
 	}
 
-	gEngfuncs.Con_Printf( "Now change these until it looks right (units are model units, degrees for the angles), then save:\n"
-		"  vr_rl_x   forward (+) / back (-)        vr_rl_p   pitch\n"
-		"  vr_rl_y   left (+) / right (-)          vr_rl_yw  yaw\n"
-		"  vr_rl_z   up (+) / down (-)             vr_rl_r   roll\n"
-		"  vr_rl_save   (saves for %s, together with the other two poses)\n"
+	gEngfuncs.Con_Printf( "Now change these until it looks right (model units, degrees for the angles), then save:\n"
+		"  vr_rl_x      forward (+) / back (-)      vr_rl_pitch   pitch\n"
+		"  vr_rl_y      left (+) / right (-)        vr_rl_yaw     yaw\n"
+		"  vr_rl_z      up (+) / down (-)           vr_rl_roll    roll\n"
+		"  vr_rl_scale  size of the hand (1 = like the weapon in your right hand)\n"
+		"  vr_rl_cut, vr_rl_cut_pitch, vr_rl_cut_yaw   where the arm is cut off behind the wrist\n"
+		"  vr_rl_save   (saves for %s, with the other two poses)\n"
 		"  vr_rl_adjust off   when you are done\n", rl.base );
 }
 
@@ -497,7 +593,7 @@ static void RL_Save_f( void )
 	{
 		const float *o = rl.ofs[slot];
 
-		len += Q_snprintf( text + len, sizeof( text ) - len, "vr_rl_set %d %g %g %g %g %g %g\n", slot, o[0], o[1], o[2], o[3], o[4], o[5] );
+		len += Q_snprintf( text + len, sizeof( text ) - len, "vr_rl_set %d %g %g %g %g %g %g %g %g %g %g\n", slot, o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8], o[9] );
 	}
 
 	{
@@ -537,14 +633,19 @@ static void RL_UpdateTuning( void )
 		gEngfuncs.Cvar_SetValue( "vr_rl_x", o[0] );
 		gEngfuncs.Cvar_SetValue( "vr_rl_y", o[1] );
 		gEngfuncs.Cvar_SetValue( "vr_rl_z", o[2] );
-		gEngfuncs.Cvar_SetValue( "vr_rl_p", o[3] );
-		gEngfuncs.Cvar_SetValue( "vr_rl_yw", o[4] );
-		gEngfuncs.Cvar_SetValue( "vr_rl_r", o[5] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_pitch", o[3] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_yaw", o[4] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_roll", o[5] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_scale", o[6] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_cut", o[7] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_cut_pitch", o[8] );
+		gEngfuncs.Cvar_SetValue( "vr_rl_cut_yaw", o[9] );
 		return;
 	}
 
 	o[0] = vr_rl_x.value; o[1] = vr_rl_y.value; o[2] = vr_rl_z.value;
-	o[3] = vr_rl_p.value; o[4] = vr_rl_yw.value; o[5] = vr_rl_r.value;
+	o[3] = vr_rl_pitch.value; o[4] = vr_rl_yaw.value; o[5] = vr_rl_roll.value;
+	o[6] = bound( 0.1f, vr_rl_scale.value, 5.0f ); o[7] = vr_rl_cut.value; o[8] = vr_rl_cut_pitch.value; o[9] = vr_rl_cut_yaw.value;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -702,6 +803,10 @@ qboolean VR_ReloadBoneHidden( qboolean left_pass, const char *bonename, qboolean
 
 	if( left_pass )
 	{
+		// a magazine that fell: only the magazine
+		if( rl.drop_pass )
+			return !RL_InList( rl.def->mag_bones, bonename );
+
 		// the left hand drawn from the weapon model: only the left arm (and the magazine in it)
 		if( rl.left_mode == 1 )
 			return !( RL_InList( rl.def->left_bones, bonename ) || RL_InList( rl.def->mag_bones, bonename ));
@@ -793,6 +898,7 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 	const float *o;
 
 	rl.left_mode = 0;
+	rl.drop_pass = false;
 
 	if( !rl.active || !rl.def )
 		return false;
@@ -820,7 +926,7 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 	}
 
 	d->weapon_model = true;
-	d->scale = VR_GetViewModelScale();
+	d->scale = VR_GetViewModelScale() * rl.ofs[mode == 1 ? 0 : 1][6];	// the same size as the weapon in the right hand, times the tuned factor
 	rl.left_mode = mode;
 
 	if( mode == 1 )
@@ -833,6 +939,8 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 		if( !VR_GetLeftHandPoseOfs( d->origin, d->angles, o ))
 			d->hide = true;
 
+		VectorCopy( d->origin, rl.left_org );
+		VectorCopy( d->angles, rl.left_ang );
 		return true;
 	}
 
@@ -863,6 +971,128 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 	return true;
 }
 
+// The arm cut of the left hand drawn from the weapon model: its own distance and tilt (vr_rl_cut...), and with the hand on the slide the
+// plane follows the weapon, not the controller. off = no cut at all (the magazine that falls)
+qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up )
+{
+	const float *o;
+
+	*off = false;
+	*basis = false;
+
+	if( !rl.active || !rl.def )
+		return false;
+
+	if( rl.drop_pass )
+	{
+		*off = true;
+		return true;
+	}
+
+	if( !rl.left_mode )
+		return false;
+
+	o = rl.ofs[rl.left_mode == 2 ? 1 : 0];
+	*cut = o[7];
+	*pitch = o[8];
+	*yaw = o[9];
+
+	if( rl.left_mode == 2 )
+	{
+		VectorCopy( rl.gun_fwd, fwd );
+		VectorCopy( rl.gun_left, left );
+		VectorCopy( rl.gun_up, up );
+		*basis = true;
+	}
+
+	return true;
+}
+
+// a magazine that was let go of, falling: drawn like the hand that held it, with only the magazine (VR_ReloadBoneHidden)
+qboolean VR_ReloadDropDraw( vr_rl_left_t *d )
+{
+	if( !rl.def || !rl.drop_active || rl.def->mag_seq < 0 )
+		return false;
+
+	memset( d, 0, sizeof( *d ));
+	d->weapon_model = true;
+	d->seq = rl.def->mag_seq;
+	d->frame = (float)rl.def->mag_frame;
+	d->scale = VR_GetViewModelScale() * rl.ofs[0][6];
+	VectorCopy( rl.drop_pos, d->origin );
+	VectorCopy( rl.drop_ang, d->angles );
+	rl.drop_pass = true;
+	return true;
+}
+
+void VR_ReloadDropEnd( void )
+{
+	rl.drop_pass = false;
+}
+
+// the falling magazine: gravity, the floor, and a sound from the place where it lands. Then it is gone
+static void RL_DropUpdate( void )
+{
+	float dt;
+	vec3_t np;
+	pmtrace_t tr_;
+	int i;
+
+	if( !rl.drop_active )
+		return;
+
+	dt = bound( 0.001f, (float)( gp_cl->time - rl.drop_last ), 0.05f );
+	rl.drop_last = gp_cl->time;
+
+	if( rl.drop_hit )
+	{
+		// it lies there for a moment, then it is gone
+		if( gp_cl->time >= rl.drop_end )
+			rl.drop_active = false;
+
+		return;
+	}
+
+	rl.drop_vel[2] -= 800.0f * dt;
+	VectorMA( rl.drop_pos, dt, rl.drop_vel, np );
+
+	for( i = 0; i < 3; i++ )
+		rl.drop_ang[i] += rl.drop_spin[i] * dt;
+
+	tr_ = gEngfuncs.CL_TraceLine( rl.drop_pos, np, PM_WORLD_ONLY );
+
+	if( tr_.fraction < 1.0f || tr_.startsolid )
+	{
+		VectorMA( tr_.endpos, 0.5f, tr_.plane.normal, rl.drop_pos );
+		VectorClear( rl.drop_vel );
+		VectorClear( rl.drop_spin );
+		rl.drop_hit = true;
+		rl.drop_end = gp_cl->time + 0.4;
+		RL_SoundAt( RLE_MAGDROP, rl.drop_pos );
+		return;
+	}
+
+	VectorCopy( np, rl.drop_pos );
+
+	if( gp_cl->time > rl.drop_end )
+		rl.drop_active = false;
+}
+
+// the magazine in the left hand is let go of: it falls from where it was, with the speed the hand had
+static void RL_StartDrop( void )
+{
+	rl.drop_active = true;
+	rl.drop_hit = false;
+	VectorCopy( rl.left_org, rl.drop_pos );
+	VectorCopy( rl.left_ang, rl.drop_ang );
+	VectorScale( rl.lvel, 0.8f, rl.drop_vel );
+	rl.drop_spin[0] = gEngfuncs.COM_RandomFloat( -240.0f, 240.0f );
+	rl.drop_spin[1] = gEngfuncs.COM_RandomFloat( -120.0f, 120.0f );
+	rl.drop_spin[2] = gEngfuncs.COM_RandomFloat( -240.0f, 240.0f );
+	rl.drop_last = gp_cl->time;
+	rl.drop_end = gp_cl->time + 3.0;
+}
+
 // ---------------------------------------------------------------------------------------------
 // the state machine, once per frame
 // ---------------------------------------------------------------------------------------------
@@ -876,6 +1106,8 @@ static void RL_Finish( void )
 	rl.bolt_off = 0.0f;
 	rl.fun_bolt = false;
 	rl.unseen_since = 0.0;
+	rl.own_valid = false;
+	rl.holding_own = false;
 
 	if( vr_rl_instant.value )
 	{
@@ -908,9 +1140,30 @@ static float RL_Dist( const vec3_t a, const vec3_t b )
 	return VectorLength( d );
 }
 
-// the magazine comes out: remember if the gun was empty, start the game's own reload right away
+// the rounds the game says are in the weapon (-1 = not known)
+static int RL_TrueClip( void )
+{
+	static cvar_t *cv_clip;
+
+	if( !cv_clip )
+		cv_clip = gEngfuncs.pfnGetCvarPointer( "vr_in_clip" );
+
+	return cv_clip ? (int)cv_clip->value : -1;
+}
+
+// the magazine comes out: remember if the gun was empty, and take its rounds out of the counter (they come back with that same magazine)
 static void RL_Eject( qboolean empty_now, rl_state_t next )
 {
+	int clip = RL_TrueClip();
+
+	rl.own_valid = vr_rl_instant.value && clip >= 0;
+	rl.own_clip = clip;
+	rl.holding_own = ( next == RL_HOLDMAG );
+	rl.own_grab_until = ( next == RL_NOMAG ) ? gp_cl->time + 2.5 : 0.0;	// pressing B: the magazine can be caught for a moment
+
+	if( rl.own_valid )
+		gEngfuncs.Cvar_SetValue( "vr_in_clip_set", 0.0f );
+
 	rl.was_empty = empty_now || vr_rl_always_rack.value || rl.def->force_rack;
 	rl.bolt_off = ( rl.was_empty && rl.def->rule == RULE_LOCKED ) ? RL_Travel() : 0.0f;
 	rl.bolt_back_seen = false;
@@ -962,6 +1215,10 @@ void VR_ReloadTick( void )
 		cv_buttons = gEngfuncs.pfnGetCvarPointer( "vr_in_buttons" );
 		cv_menu = gEngfuncs.pfnGetCvarPointer( "vr_in_menu" );
 	}
+
+	// a magazine that was let go of goes on falling, whatever else happens
+	if( rl.drop_active )
+		RL_DropUpdate();
 
 	buttons = cv_buttons ? (int)cv_buttons->value : 0;
 	in_menu = cv_menu && cv_menu->value > 0.5f;
@@ -1031,6 +1288,25 @@ void VR_ReloadTick( void )
 	}
 
 	VectorCopy( lpos, rl.lhand );
+
+	// how fast the left hand moves (a magazine let go of keeps that speed)
+	{
+		double dt = gp_cl->time - rl.lprev_time;
+
+		if( dt > 0.001 && dt < 0.2 )
+		{
+			vec3_t v;
+
+			VectorSubtract( lpos, rl.lprev, v );
+			VectorScale( v, (float)( 1.0 / dt ), v );
+			VectorScale( rl.lvel, 0.6f, rl.lvel );
+			VectorMA( rl.lvel, 0.4f, v, rl.lvel );
+		}
+		else VectorClear( rl.lvel );
+
+		VectorCopy( lpos, rl.lprev );
+		rl.lprev_time = gp_cl->time;
+	}
 
 	// two hands on the gun
 	RL_GripPoint( grip_pt );
@@ -1174,18 +1450,44 @@ void VR_ReloadTick( void )
 			rl.fun_bolt = true;
 			rl.bolt_start = 0.0f;
 			rl.bolt_back_seen = false;
+			rl.rack_done = false;
+			rl.bolt_fwd_sounded = true;
 			VectorCopy( lpos, rl.grab_pos );
 			RL_SetState( RL_BOLT );
 		}
 		break;
 
 	case RL_NOMAG:
-		if(( pressed & ( 1 << RLB_LTRIGGER )) && RL_Dist( lpos, pouch ) < vr_rl_pouch_radius.value )
+		if( pressed & ( 1 << RLB_LTRIGGER ))
 		{
-			rl.mag_clear = true;
-			RL_Sound( RLE_MAGGRAB );
-			RL_Haptic( 1200.0f );
-			RL_SetState( RL_HOLDMAG );
+			if( rl.own_valid && gp_cl->time < rl.own_grab_until && rl.zone_have[RLZ_MAG] && RL_Dist( lpos, rl.zone[RLZ_MAG] ) < vr_rl_mag_radius.value )
+			{
+				// the magazine that was just ejected is caught in the air
+				rl.holding_own = true;
+				rl.mag_clear = false;
+				RL_Haptic( 1200.0f );
+				RL_SetState( RL_HOLDMAG );
+			}
+			else if( RL_Dist( lpos, pouch ) < vr_rl_pouch_radius.value )
+			{
+				// a new one from the pouch: the one that was ejected is gone
+				rl.own_valid = false;
+				rl.holding_own = false;
+				rl.mag_clear = true;
+				RL_Sound( RLE_MAGGRAB );
+				RL_Haptic( 1200.0f );
+				RL_SetState( RL_HOLDMAG );
+			}
+		}
+
+		// the ejected magazine that was not caught falls to the floor
+		if( rl.own_valid && !rl.holding_own && rl.own_grab_until > 0.0 && gp_cl->time > rl.own_grab_until )
+		{
+			rl.own_valid = false;
+			rl.own_grab_until = 0.0;
+
+			if( rl.zone_have[RLZ_MAG] )
+				RL_SoundAt( RLE_MAGDROP, rl.zone[RLZ_MAG] );
 		}
 		break;
 
@@ -1208,6 +1510,18 @@ void VR_ReloadTick( void )
 			RL_Haptic( 2000.0f );
 			rl.need_release = true;
 
+			if( rl.holding_own && rl.own_valid )
+			{
+				// the same magazine: it has its rounds again, there is nothing to reload
+				RL_RestoreOwnClip();
+				rl.bolt_off = 0.0f;
+				RL_SetState( RL_READY );
+				break;
+			}
+
+			rl.own_valid = false;
+			rl.holding_own = false;
+
 			if( !rl.was_empty || rl.def->rule == RULE_NONE )
 			{
 				RL_Finish();
@@ -1220,8 +1534,14 @@ void VR_ReloadTick( void )
 		}
 		else if( !holding )
 		{
-			// let go in the air: it is gone, take another
-			RL_Sound( RLE_MAGDROP );
+			// let go in the air: it falls (and lands with a sound), take another
+			if( rl.holding_own )
+			{
+				rl.own_valid = false;
+				rl.holding_own = false;
+			}
+
+			RL_StartDrop();
 			RL_SetState( RL_NOMAG );
 		}
 		break;
@@ -1241,6 +1561,8 @@ void VR_ReloadTick( void )
 			rl.fun_bolt = false;
 			rl.bolt_start = rl.bolt_off;
 			rl.bolt_back_seen = rl.bolt_off >= RL_Travel() * 0.85f;
+			rl.bolt_fwd_sounded = !rl.bolt_back_seen;
+			rl.rack_done = rl.bolt_back_seen;
 			VectorCopy( lpos, rl.grab_pos );
 			RL_SetState( RL_BOLT );
 		}
@@ -1256,9 +1578,20 @@ void VR_ReloadTick( void )
 		back = -DotProduct( d, rl.gun_fwd ) / Q_max( 0.1f, rl.gun_scale );
 		rl.bolt_off = bound( 0.0f, rl.bolt_start + back, travel );
 
+		// pulled all the way back, then forward again, then back again ...: every stroke counts, with its sound and its round
+		if( rl.bolt_back_seen && rl.bolt_off <= travel * 0.35f )
+		{
+			rl.bolt_back_seen = false;
+			rl.bolt_fwd_sounded = true;
+			RL_Sound( RLE_BOLTFWD );
+			RL_Haptic( 1500.0f );
+		}
+
 		if( !rl.bolt_back_seen && rl.bolt_off >= travel * 0.85f )
 		{
 			rl.bolt_back_seen = true;
+			rl.rack_done = true;
+			rl.bolt_fwd_sounded = false;
 			RL_Sound( RLE_BOLTBACK );
 			RL_Haptic( 1800.0f );
 
@@ -1272,12 +1605,17 @@ void VR_ReloadTick( void )
 			{
 				rl.bolt_off = 0.0f;
 				rl.fun_bolt = false;
-				RL_Sound( RLE_BOLTFWD );
+
+				if( !rl.bolt_fwd_sounded && rl.bolt_back_seen )
+					RL_Sound( RLE_BOLTFWD );
+
 				RL_SetState( RL_READY );
 			}
-			else if( rl.def->rule == RULE_LOCKED || rl.bolt_off >= travel * 0.85f )
+			else if( rl.def->rule == RULE_LOCKED || rl.bolt_off >= travel * 0.85f || rl.rack_done )
 			{
-				RL_Sound( RLE_BOLTFWD );
+				if( !rl.bolt_fwd_sounded )
+					RL_Sound( RLE_BOLTFWD );
+
 				RL_Finish();
 			}
 			else
@@ -1331,6 +1669,11 @@ void VR_ReloadTick( void )
 	{
 		mask |= 1 << RLB_B;
 	}
+	else if( rl.state == RL_GAME && vr_rl_instant.value )
+	{
+		// the game ends its reload at once: the weapon can be shot the moment it can (only the pose is held for the moment it takes)
+		mask |= 1 << RLB_B;
+	}
 	else
 	{
 		mask |= ( 1 << RLB_RTRIGGER ) | ( 1 << RLB_B );
@@ -1379,10 +1722,14 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_x );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_y );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_z );
-	gEngfuncs.Cvar_RegisterVariable( &vr_rl_p );
-	gEngfuncs.Cvar_RegisterVariable( &vr_rl_yw );
-	gEngfuncs.Cvar_RegisterVariable( &vr_rl_r );
-	gEngfuncs.Cmd_AddCommand( "vr_rl_adjust", RL_Adjust_f, "vr_rl_adjust <mag|slide|gun|off>: move the left hand that holds the magazine, the left hand on the slide, or the right hand while reloading (then vr_rl_x/y/z/p/yw/r, then vr_rl_save)" );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pitch );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_yaw );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_roll );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_scale );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_cut );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_cut_pitch );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_cut_yaw );
+	gEngfuncs.Cmd_AddCommand( "vr_rl_adjust", RL_Adjust_f, "vr_rl_adjust <mag|slide|gun|off>: move the left hand that holds the magazine, the left hand on the slide, or the right hand while reloading (then vr_rl_x/y/z/pitch/yaw/roll/scale/cut, then vr_rl_save)" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_save", RL_Save_f, "save the reload hand positions (vr_rl_tune) for the weapon you hold" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_sound", RL_Sound_f, "vr_rl_sound <eject|maggrab|magin|boltback|boltfwd> <sound path>: sound for a phase of the reload (saved with vr_rl_save)" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_set", RL_Set_f, "(used by the saved file) vr_rl_set <slot> x y z pitch yaw roll" );

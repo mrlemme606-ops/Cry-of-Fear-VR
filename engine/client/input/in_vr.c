@@ -96,6 +96,7 @@ static double vr_padlock_time;
 static qboolean vr_padlock_seen;
 static CVAR_DEFINE_AUTO( vr_in_reload_finish, "0", 0, "(internal) a manual reload is done and the reload key was pressed: let the game finish its own reload at once" );
 static CVAR_DEFINE_AUTO( vr_in_rack, "0", 0, "(internal) counts the times a slide / bolt was pulled back: each one throws a round out of the weapon" );
+static CVAR_DEFINE_AUTO( vr_in_clip_set, "-1", 0, "(internal) set the rounds in the weapon you hold to this number (the magazine was taken out, or put back in), then back to -1" );
 static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
 static double vr_clothes_time;
 static qboolean vr_clothes_seen;
@@ -610,9 +611,57 @@ static byte *IN_VRActiveWeapon( byte **player_out )
 	return NULL;
 }
 
+// the viewmodel keeps playing the reload animation to its end (3 seconds), also when the reload is over: the game does not interrupt
+// an animation it has no reason to interrupt, and its sounds (events inside the animation) go on. So when a manual reload is done the
+// animation is switched to the weapon's idle one, as the game itself does when a reload ends
+static void IN_VRForceIdleAnim( int clip )
+{
+	cl_entity_t *view = &clgame.viewent;
+	studiohdr_t *hdr;
+	mstudioseqdesc_t *sd;
+	int i, best = -1;
+
+	if( !view->model || view->model->type != mod_studio )
+		return;
+
+	hdr = (studiohdr_t *)Mod_Extradata( mod_studio, view->model );
+
+	if( !hdr || hdr->numseq <= 0 )
+		return;
+
+	sd = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex );
+
+	for( i = 0; i < hdr->numseq; i++ )
+	{
+		qboolean empty_variant = Q_stristr( sd[i].label, "noshot" ) || Q_stristr( sd[i].label, "empty" );
+
+		if( Q_strnicmp( sd[i].label, "idle", 4 ))
+			continue;
+
+		if( best < 0 )
+			best = i;
+
+		// the idle of an empty weapon is a different animation
+		if(( clip <= 0 ) == ( empty_variant != NULL ))
+		{
+			best = i;
+			break;
+		}
+	}
+
+	if( best < 0 )
+		return;
+
+	CL_WeaponAnim( best, view->curstate.body );
+
+	if( Cvar_VariableInteger( "vr_rl_debug" ))
+		Con_Printf( "VR reload: the viewmodel was switched to '%s'\n", sd[best].label );
+}
+
 static void IN_VRWeaponTick( void )
 {
-	static double finish_since;
+	static double finish_since, idle_since;
+	static qboolean idle_pending;
 	static int rack_seen, clip_shown = -2;
 	byte *player = NULL, *w;
 	int clip = -1;
@@ -630,6 +679,18 @@ static void IN_VRWeaponTick( void )
 	{
 		clip_shown = clip;
 		Cvar_DirectSetValue( &vr_in_clip, (float)clip );
+	}
+
+	// the magazine was taken out (0 rounds) or put back (what it had): the number the game shows and shoots with
+	if( vr_in_clip_set.value >= 0.0f )
+	{
+		if( w && !*(int *)( w + CBW_INRELOAD ))
+		{
+			*(int *)( w + CBW_CLIP ) = (int)vr_in_clip_set.value;
+			clip = (int)vr_in_clip_set.value;
+		}
+
+		Cvar_DirectSetValue( &vr_in_clip_set, -1.0f );
 	}
 
 	// a slide / bolt was pulled back: a round comes out of the weapon
@@ -661,6 +722,8 @@ static void IN_VRWeaponTick( void )
 			*(float *)( w + CBW_NEXT_IDLE ) = 0.0f;
 			Cvar_DirectSetValue( &vr_in_reload_finish, 0.0f );
 			finish_since = 0.0;
+			idle_pending = true;
+			idle_since = host.realtime;
 
 			if( Cvar_VariableInteger( "vr_rl_debug" ))
 				Con_Printf( "VR reload: the game's reload was ended at once\n" );
@@ -676,6 +739,15 @@ static void IN_VRWeaponTick( void )
 		}
 	}
 	else finish_since = 0.0;
+
+	// the game has ended its reload (the clip is full, m_fInReload is off): the viewmodel goes to its idle animation
+	if( idle_pending && w && ( !*(int *)( w + CBW_INRELOAD ) || host.realtime - idle_since > 0.4 ))
+	{
+		idle_pending = false;
+		IN_VRForceIdleAnim( *(int *)( w + CBW_CLIP ));
+	}
+	else if( idle_pending && !w )
+		idle_pending = false;
 }
 
 // The wardrobe and the padlock count as open from their message until the menu (the mouse cursor) has been seen and is gone
@@ -960,6 +1032,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_reload_finish );
 	Cvar_RegisterVariable( &vr_in_rack );
 	Cvar_RegisterVariable( &vr_in_clip );
+	Cvar_RegisterVariable( &vr_in_clip_set );
 	Cvar_RegisterVariable( &vr_in_padlock );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );

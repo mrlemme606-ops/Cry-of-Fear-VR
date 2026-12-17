@@ -710,6 +710,10 @@ static qboolean S_VRSwingLogic( int ent, int chan, const sfx_t *sfx )
 	return false;
 }
 
+// a sound that vr_playseg could not cut (and so plays whole under its own name) must not be muted either, for a moment
+static char s_vrown[MAX_QPATH];
+static double s_vrown_time;
+
 static qboolean S_VRMuted( int ent, int chan, const sfx_t *sfx )
 {
 	static convar_t *on, *list, *own, *quiet, *steps;
@@ -743,7 +747,8 @@ static qboolean S_VRMuted( int ent, int chan, const sfx_t *sfx )
 		return false;
 
 	// the sounds we play ourselves are never muted (the pieces of sounds cut by vr_playseg, and the one in vr_rl_ownsound)
-	if( !Q_strncmp( sfx->name, "@seg:", 5 ) || ( own && own->string[0] && Q_stristr( sfx->name, own->string )))
+	if( !Q_strncmp( sfx->name, "@seg:", 5 ) || ( own && own->string[0] && Q_stristr( sfx->name, own->string ))
+		|| ( s_vrown[0] && host.realtime < s_vrown_time + 0.3 && !Q_stricmp( sfx->name, s_vrown )))
 		return false;
 
 	// while you reload by hand nothing else comes from your weapon or items anyway
@@ -1866,7 +1871,7 @@ console functions
 ===============
 S_VRPlaySeg_f
 
-vr_playseg <sound path>[|<other path>] [start] [end] [volume]
+vr_playseg <sound path>[|<other path>] [start] [end] [volume] [x y z]
 
 Plays a part of a sound file, for the VR reloading (the game keeps both the sound of a slide going back and of it going forward in
 one file, for instance). start and end are in hundredths of a second ("00:00:28" is 28), 0 0 (or nothing) is the whole file. The
@@ -1884,7 +1889,8 @@ static void S_VRPlaySeg_f( void )
 	wavdata_t	*w, *sc;
 	uint	s0, s1, count, i, fade;
 	size_t	bytes, frame;
-	qboolean	incache = false;
+	qboolean	incache = false, at = false;
+	vec3_t	pos = { 0, 0, 0 };
 
 	if( Cmd_Argc() < 2 || !snd.initialized )
 	{
@@ -1910,6 +1916,15 @@ static void S_VRPlaySeg_f( void )
 	if( Cmd_Argc() > 3 ) end = Q_max( 0, Q_atoi( Cmd_Argv( 3 )));
 	if( Cmd_Argc() > 4 ) volume = bound( 0.0f, Q_atof( Cmd_Argv( 4 )), 1.0f );
 
+	// from a place in the world (the magazine that hit the floor), not from inside your head
+	if( Cmd_Argc() > 7 )
+	{
+		pos[0] = Q_atof( Cmd_Argv( 5 ));
+		pos[1] = Q_atof( Cmd_Argv( 6 ));
+		pos[2] = Q_atof( Cmd_Argv( 7 ));
+		at = true;
+	}
+
 	Q_snprintf( name, sizeof( name ), "@seg:%s:%d:%d", path, start, end );
 	sfx = S_FindName( name, &incache );
 
@@ -1924,7 +1939,16 @@ static void S_VRPlaySeg_f( void )
 		// only plain PCM can be cut; anything else is played whole
 		if( !w || w->type != WF_PCMDATA || w->samples < 16 || ( w->width != 1 && w->width != 2 ) || w->channels < 1 )
 		{
-			S_StartLocalSound( path, volume, false );
+			// (it plays whole, and is not muted)
+			if( Cvar_VariableInteger( "vr_rl_debug" ))
+				Con_Printf( "vr_playseg: %s can't be cut (format %d, width %d): played whole\n", path, w ? w->type : -1, w ? w->width : -1 );
+
+			Q_strncpy( s_vrown, src ? src->name : path, sizeof( s_vrown ));
+			s_vrown_time = host.realtime;
+
+			if( at )
+				S_StartSound( pos, 0, CHAN_AUTO, S_RegisterSound( path ), volume, ATTN_NORM, PITCH_NORM, 0 );
+			else S_StartLocalSound( path, volume, false );
 			return;
 		}
 
@@ -1981,7 +2005,9 @@ static void S_VRPlaySeg_f( void )
 		sfx->cache = sc;
 	}
 
-	S_StartLocalSound( name, volume, false );
+	if( at )
+		S_StartSound( pos, 0, CHAN_AUTO, S_RegisterSound( name ), volume, ATTN_NORM, PITCH_NORM, 0 );
+	else S_StartLocalSound( name, volume, false );
 }
 
 static void S_Play_f( void )

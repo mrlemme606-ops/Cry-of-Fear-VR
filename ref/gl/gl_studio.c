@@ -4390,7 +4390,7 @@ The universal left hand: the left arm of another weapon's model (the switchblade
 at the left controller. The right arm and the weapon itself are not drawn, see vr_lhand_hide_bones.
 =================
 */
-static void R_VRDrawLeftHand( void )
+static void R_VRDrawLeftHand( qboolean drop )
 {
 	vec3_t origin, angles;
 	cl_entity_t *saved_ent = RI.currententity;
@@ -4407,8 +4407,16 @@ static void R_VRDrawLeftHand( void )
 	if( VR_ClimbHide())
 		return;
 
+	// a magazine that was let go of and is falling (manual reload): the same drawing, with only the magazine
+	if( drop )
+	{
+		if( !VR_ReloadDropDraw( &rld ))
+			return;
+
+		from_weapon = true;
+	}
 	// the manual reload system may want something else than the idle hand
-	if( VR_ReloadLeftDraw( &rld ))
+	else if( VR_ReloadLeftDraw( &rld ))
 	{
 		if( rld.hide )
 			return;
@@ -4532,6 +4540,9 @@ static void R_VRDrawLeftHand( void )
 	RI.currententity = saved_ent;
 	RI.currentmodel = saved_model;
 	tr.blend = saved_blend;
+
+	if( drop )
+		VR_ReloadDropEnd();
 }
 
 /*
@@ -4843,7 +4854,8 @@ void R_DrawViewModel( void )
 
 	if( vr_hand )
 	{
-		R_VRDrawLeftHand();
+		R_VRDrawLeftHand( false );
+		R_VRDrawLeftHand( true );
 		VR_DrawArmCap();
 		g_studio.interpolate = true;
 

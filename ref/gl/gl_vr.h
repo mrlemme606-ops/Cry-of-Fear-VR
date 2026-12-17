@@ -201,6 +201,9 @@ void VR_CenterAccum( const float *p );
 void VR_CenterFinish( void );
 const float *VR_ReloadRightOffsets( void );
 qboolean VR_ReloadLeftDraw( vr_rl_left_t *d );
+qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up );
+qboolean VR_ReloadDropDraw( vr_rl_left_t *d );
+void VR_ReloadDropEnd( void );
 
 // weapon colliders: VR native melee (gl_vr_melee.c)
 extern convar_t vr_hb_x, vr_hb_y, vr_hb_z, vr_hb_sx, vr_hb_sy, vr_hb_sz, vr_hb_pitch, vr_hb_yaw, vr_hb_roll, vr_hb_dmg, vr_hb_melee;
