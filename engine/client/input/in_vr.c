@@ -624,7 +624,7 @@ static void IN_VRForceIdleAnim( int clip )
 	if( !view->model || view->model->type != mod_studio )
 		return;
 
-	hdr = (studiohdr_t *)Mod_Extradata( mod_studio, view->model );
+	hdr = (studiohdr_t *)Mod_StudioExtradata( view->model );
 
 	if( !hdr || hdr->numseq <= 0 )
 		return;
@@ -633,7 +633,7 @@ static void IN_VRForceIdleAnim( int clip )
 
 	for( i = 0; i < hdr->numseq; i++ )
 	{
-		qboolean empty_variant = Q_stristr( sd[i].label, "noshot" ) || Q_stristr( sd[i].label, "empty" );
+		qboolean empty_variant = ( Q_stristr( sd[i].label, "noshot" ) != NULL || Q_stristr( sd[i].label, "empty" ) != NULL );
 
 		if( Q_strnicmp( sd[i].label, "idle", 4 ))
 			continue;
@@ -642,7 +642,7 @@ static void IN_VRForceIdleAnim( int clip )
 			best = i;
 
 		// the idle of an empty weapon is a different animation
-		if(( clip <= 0 ) == ( empty_variant != NULL ))
+		if(( clip <= 0 ) == ( empty_variant != false ))
 		{
 			best = i;
 			break;
