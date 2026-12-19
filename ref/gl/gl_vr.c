@@ -2216,6 +2216,44 @@ float VR_GetLeftHandScale( void )
 }
 
 // the universal left hand: the left arm of a viewmodel, at the left controller
+/*
+===============
+VR_ComposeLocalAngles
+
+Turns an orientation (Quake angles) by pitch / yaw / roll as seen from the object itself, and gives the angles of the result.
+Adding the three angles to the angles of the controller turns it around the axes of the WORLD: a yaw added to a hand that points
+downwards swings it around in a circle, and the more the hand is tilted the less the angles mean what they say. Turned around its own
+axes (pitch around its left axis, yaw around its up axis, roll around its forward axis) it stays fixed to the controller whatever the
+numbers are. pitch_up is positive when the nose goes up, like the offsets of the weapon.
+===============
+*/
+void VR_ComposeLocalAngles( const vec3_t base, float pitch_up, float yaw, float roll, vec3_t out )
+{
+	vec3_t f0, r0, u0, l0, off, fo, ro, uo, f, r, u;
+	float xy;
+
+	if( !pitch_up && !yaw && !roll )
+	{
+		VectorCopy( base, out );
+		return;
+	}
+
+	AngleVectors( base, f0, r0, u0 );
+	VectorNegate( r0, l0 );
+	VectorSet( off, -pitch_up, yaw, roll );
+	AngleVectors( off, fo, ro, uo );
+
+	// the axes of the offset, which are given as forward / left / up components, in the frame of the base orientation
+	VectorScale( f0, fo[0], f ); VectorMA( f, fo[1], l0, f ); VectorMA( f, fo[2], u0, f );
+	VectorScale( f0, ro[0], r ); VectorMA( r, ro[1], l0, r ); VectorMA( r, ro[2], u0, r );
+	VectorScale( f0, uo[0], u ); VectorMA( u, uo[1], l0, u ); VectorMA( u, uo[2], u0, u );
+
+	xy = sqrt( f[0] * f[0] + f[1] * f[1] );
+	out[PITCH] = RAD2DEG( atan2( -f[2], xy ));
+	out[YAW] = xy > 0.0001f ? RAD2DEG( atan2( f[1], f[0] )) : base[YAW];
+	out[ROLL] = RAD2DEG( atan2( -r[2], u[2] ));
+}
+
 qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 {
 	vec3_t shift;
@@ -2252,9 +2290,12 @@ qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 	if( vr_lh_flip_roll.value )
 		roll = -roll;
 
-	angles[PITCH] = -( pitch + vr_lh_pitch.value + o[3] );
-	angles[YAW] = yaw + vr_lh_yaw.value + o[4];
-	angles[ROLL] = roll + vr_lh_roll.value + o[5];
+	angles[PITCH] = -( pitch + vr_lh_pitch.value );
+	angles[YAW] = yaw + vr_lh_yaw.value;
+	angles[ROLL] = roll + vr_lh_roll.value;
+
+	// the offsets of a pose (manual reload) turn the hand around its own axes, not around the world's
+	VR_ComposeLocalAngles( angles, o[3], o[4], o[5], angles );
 
 	// the hand is stopped by walls and pushed by the other hand (gl_vr_melee.c)
 	{

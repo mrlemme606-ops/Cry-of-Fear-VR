@@ -961,10 +961,8 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 		VectorMA( org, -o[2], rl.gun_up, org );
 		VectorCopy( org, d->origin );
 
-		VectorCopy( rl.gun_ang, a );
-		a[PITCH] -= o[3];
-		a[YAW] += o[4];
-		a[ROLL] += o[5];
+		// turned around its own axes, so that it stays fixed to the weapon whatever the numbers are
+		VR_ComposeLocalAngles( rl.gun_ang, o[3], o[4], o[5], a );
 		VectorCopy( a, d->angles );
 	}
 

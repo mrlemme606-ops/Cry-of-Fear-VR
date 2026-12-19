@@ -138,6 +138,7 @@ qboolean VR_GetLeftHandPose( vec3_t origin, vec3_t angles );
 float VR_GetLeftHandScale( void );
 const char *VR_LeftHandModel( void );
 void VR_SetHandPass( qboolean left );
+void VR_ComposeLocalAngles( const vec3_t base, float pitch_up, float yaw, float roll, vec3_t out );	// turn an orientation around its own axes
 qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs );
 qboolean VR_GetHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up );
 void VR_GetHeadGame( vec3_t pos, float *yaw );

@@ -1937,11 +1937,11 @@ static void S_VRPlaySeg_f( void )
 		w = src ? S_LoadSound( src ) : NULL;
 
 		// only plain PCM can be cut; anything else is played whole
-		if( !w || w->type != WF_PCMDATA || w->samples < 16 || ( w->width != 1 && w->width != 2 ) || w->channels < 1 )
+		if( !w || !w->buffer || FBitSet( w->flags, SOUND_STREAM ) || w->samples < 16 || ( w->width != 1 && w->width != 2 ) || w->channels < 1 )
 		{
 			// (it plays whole, and is not muted)
 			if( Cvar_VariableInteger( "vr_rl_debug" ))
-				Con_Printf( "vr_playseg: %s can't be cut (format %d, width %d): played whole\n", path, w ? w->type : -1, w ? w->width : -1 );
+				Con_Printf( "vr_playseg: %s can't be cut (%s, width %d, %d samples): played whole\n", path, w ? ( w->buffer ? "streamed or too short" : "no data" ) : "not loaded", w ? w->width : -1, w ? (int)w->samples : -1 );
 
 			Q_strncpy( s_vrown, src ? src->name : path, sizeof( s_vrown ));
 			s_vrown_time = host.realtime;
@@ -1966,7 +1966,7 @@ static void S_VRPlaySeg_f( void )
 		sc = Mem_Calloc( sndpool, sizeof( wavdata_t ) + bytes );
 		sc->size = bytes;
 		sc->samples = count;
-		sc->type = w->type;
+		sc->type = WF_PCMDATA;
 		sc->flags = w->flags & ~( SOUND_LOOPED | SOUND_STREAM );
 		sc->rate = w->rate;
 		sc->width = w->width;

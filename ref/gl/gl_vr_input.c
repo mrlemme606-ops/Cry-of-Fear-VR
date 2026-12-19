@@ -47,9 +47,184 @@ uint32_t VR_InputGetDevice( int hand )
 
 static CVAR_DEFINE_AUTO( vr_input_debug, "0", 0, "print raw controller button masks when they change" );
 
+// Overrides for controllers that report themselves in a way that is not understood (-1 = work it out, see VR_ControllerLayout).
+// They are the numbers vr_input_info prints
+static CVAR_DEFINE_AUTO( vr_in_axis_stick, "-1", FCVAR_ARCHIVE, "which controller axis (0-4) is the thumbstick. -1 = find out from the controller" );
+static CVAR_DEFINE_AUTO( vr_in_axis_trigger, "-1", FCVAR_ARCHIVE, "which controller axis (0-4) is the trigger. -1 = find out from the controller" );
+static CVAR_DEFINE_AUTO( vr_in_axis_grip, "-1", FCVAR_ARCHIVE, "which controller axis (0-4) is the grip. -1 = find out from the controller" );
+static CVAR_DEFINE_AUTO( vr_in_btn_a, "-1", FCVAR_ARCHIVE, "SteamVR button number of the A / X button. -1 = 7" );
+static CVAR_DEFINE_AUTO( vr_in_btn_b, "-1", FCVAR_ARCHIVE, "SteamVR button number of the B / Y button. -1 = 1" );
+
+/*
+===============
+The layout of a controller
+
+This reads the controllers the way SteamVR's old (legacy) interface gives them: five axes and a mask of buttons, and what is on which
+axis is different for every kind of controller. Touch controllers (the Quest) have the thumbstick on axis 0, the trigger on 1 and the
+grip on 2. Valve Index controllers have a trackpad on axis 0, so a thumbstick read from there turns the trackpad into the stick
+(and the real thumbstick does something else). Every controller can say what its axes are (Prop_Axis0Type ... Prop_Axis4Type:
+1 trackpad, 2 joystick, 3 trigger), and the click of axis n is button 32 + n, so the layout is read from the controller:
+	the stick    = the first joystick axis, or when there is none (Vive wands) the trackpad
+	the trigger  = the first trigger axis
+	the grip     = the second trigger axis (the grip button 2 is always read as well)
+A controller that does not say anything keeps the layout of the Touch controllers, which is exactly what was read before.
+===============
+*/
+#define VR_PROP_SUPPORTED_BUTTONS	3001	// Prop_SupportedButtons_Uint64
+#define VR_PROP_AXIS0_TYPE		3002	// Prop_Axis0Type_Int32 ... Axis4 = 3006
+#define VR_PROP_MODEL_NUMBER		1000	// Prop_ModelNumber_String
+#define VR_PROP_CONTROLLER_TYPE		1017	// Prop_ControllerType_String
+
+typedef struct
+{
+	uint32_t	dev;
+	int		stick, trigger, grip, pad;
+	int		types[5];
+	qboolean	valid;
+} vr_layout_t;
+
+static vr_layout_t vr_layout[2];
+
+static void VR_ControllerLayout( struct VR_IVRSystem_FnTable *sys, int hand, uint32_t dev )
+{
+	vr_layout_t *c = &vr_layout[hand];
+	int i, joy = -1, pad = -1, trig = -1, grip = -1;
+	char type[64] = "", model[64] = "";
+	qboolean told = false;
+
+	if( c->valid && c->dev == dev )
+		return;
+
+	memset( c, 0, sizeof( *c ));
+	c->dev = dev;
+
+	for( i = 0; i < 5; i++ )
+	{
+		ETrackedPropertyError err = (ETrackedPropertyError)0;
+		int t = sys->GetInt32TrackedDeviceProperty( dev, (ETrackedDeviceProperty)( VR_PROP_AXIS0_TYPE + i ), &err );
+
+		c->types[i] = ( err == 0 ) ? t : -1;
+
+		if( err != 0 )
+			continue;
+
+		if( t != 0 )
+			told = true;
+
+		if( t == 2 && joy < 0 ) joy = i;
+		else if( t == 1 && pad < 0 ) pad = i;
+		else if( t == 3 )
+		{
+			if( trig < 0 ) trig = i;
+			else if( grip < 0 ) grip = i;
+		}
+	}
+
+	// a controller without a thumbstick (a Vive wand) has the trackpad for it
+	if( joy < 0 )
+		joy = pad;
+
+	// a controller that said nothing: the layout of the Touch controllers
+	if( !told )
+	{
+		joy = 0;
+		trig = 1;
+		grip = 2;
+	}
+
+	// never "no axis": that would read button 31, which is not a controller button at all
+	if( joy < 0 ) joy = 0;
+	if( trig < 0 ) trig = 1;
+	if( grip < 0 ) grip = 2;
+
+	// what the player set by hand
+	if( vr_in_axis_stick.value >= 0.0f ) joy = bound( 0, (int)vr_in_axis_stick.value, 4 );
+	if( vr_in_axis_trigger.value >= 0.0f ) trig = bound( 0, (int)vr_in_axis_trigger.value, 4 );
+	if( vr_in_axis_grip.value >= 0.0f ) grip = bound( 0, (int)vr_in_axis_grip.value, 4 );
+
+	c->stick = joy;
+	c->trigger = trig;
+	c->grip = grip;
+	c->pad = pad;
+	c->valid = true;
+
+	{
+		ETrackedPropertyError err = (ETrackedPropertyError)0;
+
+		sys->GetStringTrackedDeviceProperty( dev, (ETrackedDeviceProperty)VR_PROP_CONTROLLER_TYPE, type, sizeof( type ), &err );
+		sys->GetStringTrackedDeviceProperty( dev, (ETrackedDeviceProperty)VR_PROP_MODEL_NUMBER, model, sizeof( model ), &err );
+	}
+
+	gEngfuncs.Con_Printf( "VR input: %s controller '%s' (%s): stick on axis %d, trigger on axis %d, grip on axis %d%s\n",
+		hand ? "right" : "left", type, model, c->stick, c->trigger, c->grip, told ? "" : " (it did not say, Touch layout used)" );
+}
+
+static float VR_AxisX( const VRControllerState_t *st, int axis )
+{
+	return ( axis >= 0 && axis < 5 ) ? st->rAxis[axis].x : 0.0f;
+}
+
+static void VR_AxisXY( const VRControllerState_t *st, int axis, float *x, float *y )
+{
+	if( axis >= 0 && axis < 5 )
+	{
+		*x = st->rAxis[axis].x;
+		*y = st->rAxis[axis].y;
+	}
+	else *x = *y = 0.0f;
+}
+
+// vr_input_info: what the controllers say about themselves and what this mod makes of it, to send in a bug report
+static void VR_InputInfo_f( void )
+{
+	struct VR_IVRSystem_FnTable *sys = (struct VR_IVRSystem_FnTable *)VR_GetSystemTable();
+	int hand;
+
+	if( !sys )
+	{
+		gEngfuncs.Con_Printf( "VR is not running.\n" );
+		return;
+	}
+
+	for( hand = 0; hand < 2; hand++ )
+	{
+		uint32_t dev = vr_devices[hand];
+		ETrackedPropertyError err = (ETrackedPropertyError)0;
+		char type[64] = "", model[64] = "";
+		unsigned long long mask;
+
+		if( dev == VR_DEVICE_INVALID )
+		{
+			gEngfuncs.Con_Printf( "%s: no controller\n", hand ? "right" : "left" );
+			continue;
+		}
+
+		vr_layout[hand].valid = false;	// look again
+		VR_ControllerLayout( sys, hand, dev );
+
+		sys->GetStringTrackedDeviceProperty( dev, (ETrackedDeviceProperty)VR_PROP_CONTROLLER_TYPE, type, sizeof( type ), &err );
+		sys->GetStringTrackedDeviceProperty( dev, (ETrackedDeviceProperty)VR_PROP_MODEL_NUMBER, model, sizeof( model ), &err );
+		mask = (unsigned long long)sys->GetUint64TrackedDeviceProperty( dev, (ETrackedDeviceProperty)VR_PROP_SUPPORTED_BUTTONS, &err );
+
+		gEngfuncs.Con_Printf( "%s controller: type '%s', model '%s'\n  axis types (0 none, 1 trackpad, 2 joystick, 3 trigger, -1 unknown): %d %d %d %d %d\n  supported buttons mask: %llx\n  used: stick axis %d, trigger axis %d, grip axis %d, A button %d, B button %d\n",
+			hand ? "right" : "left", type, model,
+			vr_layout[hand].types[0], vr_layout[hand].types[1], vr_layout[hand].types[2], vr_layout[hand].types[3], vr_layout[hand].types[4],
+			mask, vr_layout[hand].stick, vr_layout[hand].trigger, vr_layout[hand].grip,
+			vr_in_btn_a.value >= 0.0f ? (int)vr_in_btn_a.value : VR_BTN_A, vr_in_btn_b.value >= 0.0f ? (int)vr_in_btn_b.value : VR_BTN_APPMENU );
+	}
+
+	gEngfuncs.Con_Printf( "Turn on vr_input_debug 1 and press every button and move every stick: each line shows the raw buttons and axes.\n" );
+}
+
 void VR_InputInitCvars( void )
 {
 	gEngfuncs.Cvar_RegisterVariable( &vr_input_debug );
+	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_stick );
+	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_trigger );
+	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_grip );
+	gEngfuncs.Cvar_RegisterVariable( &vr_in_btn_a );
+	gEngfuncs.Cvar_RegisterVariable( &vr_in_btn_b );
+	gEngfuncs.Cmd_AddCommand( "vr_input_info", VR_InputInfo_f, "print what the controllers say about their buttons and sticks (for a bug report)" );
 }
 
 static void VR_Stick( float x, float y, float *ox, float *oy )
@@ -139,31 +314,50 @@ void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_
 
 	if( vr_input_debug.value && ( left.ulButtonPressed != last_l || right.ulButtonPressed != last_r ))
 	{
-		gEngfuncs.Con_Printf( "VR input: L %s mask %llx stick %.2f %.2f trig %.2f grip %.2f | R %s mask %llx stick %.2f %.2f trig %.2f grip %.2f\n",
-			haveLeft ? "ok" : "none", (unsigned long long)left.ulButtonPressed, left.rAxis[0].x, left.rAxis[0].y, left.rAxis[1].x, left.rAxis[2].x,
-			haveRight ? "ok" : "none", (unsigned long long)right.ulButtonPressed, right.rAxis[0].x, right.rAxis[0].y, right.rAxis[1].x, right.rAxis[2].x );
+		gEngfuncs.Con_Printf( "VR input: L %s mask %llx axes 0:%.2f,%.2f 1:%.2f,%.2f 2:%.2f,%.2f 3:%.2f,%.2f | R %s mask %llx axes 0:%.2f,%.2f 1:%.2f,%.2f 2:%.2f,%.2f 3:%.2f,%.2f\n",
+			haveLeft ? "ok" : "none", (unsigned long long)left.ulButtonPressed, left.rAxis[0].x, left.rAxis[0].y, left.rAxis[1].x, left.rAxis[1].y, left.rAxis[2].x, left.rAxis[2].y, left.rAxis[3].x, left.rAxis[3].y,
+			haveRight ? "ok" : "none", (unsigned long long)right.ulButtonPressed, right.rAxis[0].x, right.rAxis[0].y, right.rAxis[1].x, right.rAxis[1].y, right.rAxis[2].x, right.rAxis[2].y, right.rAxis[3].x, right.rAxis[3].y );
 		last_l = left.ulButtonPressed;
 		last_r = right.ulButtonPressed;
 	}
 
-	if( haveRight )
 	{
-		if(( right.ulButtonPressed & VR_BTN( VR_BTN_TRIGGER )) || right.rAxis[1].x > 0.6f ) buttons |= 1 << VRB_RTRIGGER;
-		if(( right.ulButtonPressed & VR_BTN( VR_BTN_GRIP )) || right.rAxis[2].x > 0.6f ) buttons |= 1 << VRB_RGRIP;
-		if( right.ulButtonPressed & VR_BTN( VR_BTN_A )) buttons |= 1 << VRB_A;
-		if( right.ulButtonPressed & VR_BTN( VR_BTN_APPMENU )) buttons |= 1 << VRB_B;
-		if( right.ulButtonPressed & VR_BTN( VR_BTN_STICK )) buttons |= 1 << VRB_RSTICK;
-		VR_Stick( right.rAxis[0].x, right.rAxis[0].y, &tx, &ty );
-	}
+		int abit = vr_in_btn_a.value >= 0.0f ? bound( 0, (int)vr_in_btn_a.value, 63 ) : VR_BTN_A;
+		int bbit = vr_in_btn_b.value >= 0.0f ? bound( 0, (int)vr_in_btn_b.value, 63 ) : VR_BTN_APPMENU;
 
-	if( haveLeft )
-	{
-		if(( left.ulButtonPressed & VR_BTN( VR_BTN_TRIGGER )) || left.rAxis[1].x > 0.6f ) buttons |= 1 << VRB_LTRIGGER;
-		if(( left.ulButtonPressed & VR_BTN( VR_BTN_GRIP )) || left.rAxis[2].x > 0.6f ) buttons |= 1 << VRB_LGRIP;
-		if( left.ulButtonPressed & VR_BTN( VR_BTN_A )) buttons |= 1 << VRB_X;
-		if( left.ulButtonPressed & VR_BTN( VR_BTN_APPMENU )) buttons |= 1 << VRB_Y;
-		if( left.ulButtonPressed & VR_BTN( VR_BTN_STICK )) buttons |= 1 << VRB_LSTICK;
-		VR_Stick( left.rAxis[0].x, left.rAxis[0].y, &mx, &my );
+		if( haveRight )
+		{
+			const vr_layout_t *c;
+			float x, y;
+
+			VR_ControllerLayout( sys, 1, ri );
+			c = &vr_layout[1];
+
+			if(( right.ulButtonPressed & VR_BTN( 32 + c->trigger )) || VR_AxisX( &right, c->trigger ) > 0.6f ) buttons |= 1 << VRB_RTRIGGER;
+			if(( right.ulButtonPressed & VR_BTN( VR_BTN_GRIP )) || VR_AxisX( &right, c->grip ) > 0.6f ) buttons |= 1 << VRB_RGRIP;
+			if( right.ulButtonPressed & VR_BTN( abit )) buttons |= 1 << VRB_A;
+			if( right.ulButtonPressed & VR_BTN( bbit )) buttons |= 1 << VRB_B;
+			if( right.ulButtonPressed & VR_BTN( 32 + c->stick )) buttons |= 1 << VRB_RSTICK;
+			VR_AxisXY( &right, c->stick, &x, &y );
+			VR_Stick( x, y, &tx, &ty );
+		}
+
+		if( haveLeft )
+		{
+			const vr_layout_t *c;
+			float x, y;
+
+			VR_ControllerLayout( sys, 0, li );
+			c = &vr_layout[0];
+
+			if(( left.ulButtonPressed & VR_BTN( 32 + c->trigger )) || VR_AxisX( &left, c->trigger ) > 0.6f ) buttons |= 1 << VRB_LTRIGGER;
+			if(( left.ulButtonPressed & VR_BTN( VR_BTN_GRIP )) || VR_AxisX( &left, c->grip ) > 0.6f ) buttons |= 1 << VRB_LGRIP;
+			if( left.ulButtonPressed & VR_BTN( abit )) buttons |= 1 << VRB_X;
+			if( left.ulButtonPressed & VR_BTN( bbit )) buttons |= 1 << VRB_Y;
+			if( left.ulButtonPressed & VR_BTN( 32 + c->stick )) buttons |= 1 << VRB_LSTICK;
+			VR_AxisXY( &left, c->stick, &x, &y );
+			VR_Stick( x, y, &mx, &my );
+		}
 	}
 
 	// both stick clicks together: recenter (and neither of them counts as sprint / reload then)
