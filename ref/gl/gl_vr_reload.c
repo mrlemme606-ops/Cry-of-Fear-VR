@@ -936,8 +936,10 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 		d->seq = rl.def->mag_seq;
 		d->frame = (float)rl.def->mag_frame;
 
-		if( !VR_GetLeftHandPoseOfs( d->origin, d->angles, o ))
+		// the pose turns the hand around the controller (VR_GetLeftHandPoseAxes), so it stays fixed to it whatever pitch and yaw are
+		if( !VR_GetLeftHandPoseAxes( d->origin, d->angles, o, d->axes ))
 			d->hide = true;
+		else d->axes_on = true;
 
 		VectorCopy( d->origin, rl.left_org );
 		VectorCopy( d->angles, rl.left_ang );
@@ -950,20 +952,44 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 	d->frame = (float)rl.def->bolt_frame;
 
 	{
-		vec3_t a;
-		vec3_t org;
+		vec3_t G[3], M[3], pivot, rel, org;
 		float shift = ( rl.bolt_off - RL_Travel() ) * rl.gun_scale;
+		float ra, rb, rc;
+
+		VectorCopy( rl.gun_fwd, G[0] ); VectorCopy( rl.gun_left, G[1] ); VectorCopy( rl.gun_up, G[2] );
+		VectorCopy( G[0], M[0] ); VectorCopy( G[1], M[1] ); VectorCopy( G[2], M[2] );
 
 		// bolt animation shows the hand with the bolt all the way back, so at "forward" the hand sits further forward
 		VectorMA( rl.gun_org, -shift, rl.gun_fwd, org );
 		VectorMA( org, -o[0], rl.gun_fwd, org );
 		VectorMA( org, -o[1], rl.gun_left, org );
 		VectorMA( org, -o[2], rl.gun_up, org );
+
+		// pitch / yaw / roll turn the hand around the slide it holds, in the axes of the weapon, so it stays on the slide whatever the
+		// numbers are. (turning it around the model's own origin, which is far from the hand, swings it away)
+		if( o[3] || o[4] || o[5] )
+		{
+			if( rl.zone_have[RLZ_BOLT] )
+				VectorCopy( rl.zone[RLZ_BOLT], pivot );
+			else VectorCopy( rl.gun_org, pivot );
+
+			VectorSubtract( org, pivot, rel );
+			ra = DotProduct( rel, G[0] );
+			rb = DotProduct( rel, G[1] );
+			rc = DotProduct( rel, G[2] );
+
+			VR_TurnFrame( G, M, o[3], o[4], o[5] );
+
+			VectorMA( pivot, ra, G[0], org );
+			VectorMA( org, rb, G[1], org );
+			VectorMA( org, rc, G[2], org );
+		}
+
 		VectorCopy( org, d->origin );
 
-		// turned around its own axes, so that it stays fixed to the weapon whatever the numbers are
-		VR_ComposeLocalAngles( rl.gun_ang, o[3], o[4], o[5], a );
-		VectorCopy( a, d->angles );
+		VectorCopy( M[0], d->axes[0] ); VectorCopy( M[1], d->axes[1] ); VectorCopy( M[2], d->axes[2] );
+		VR_AxesToAngles( M[0], M[1], M[2], d->angles );
+		d->axes_on = true;
 	}
 
 	return true;

@@ -218,6 +218,8 @@ float r_sky_scale;		// > 0 while a sky model is drawn: shrinks it to fit the far
 static float r_vr_lscale;		// > 0: size of the left hand when it is drawn from the weapon model
 static qboolean r_vr_lfist;		// the left hand is the mirrored fist model (v_actions)
 static vec3_t r_vr_lfist_axes[3];	// its axes (forward, left, up)
+static vec3_t r_vr_lh_axes[3];	// the axes of the universal / reload left hand (forward, left, up)
+static qboolean r_vr_lh_axes_on;
 
 /*
 ====================
@@ -667,6 +669,17 @@ static void R_StudioSetUpTransform( cl_entity_t *e )
 			}
 
 			tr.fFlipViewModel = true;
+		}
+		else if( r_vr_viewmodel && e == &vr_lhand_ent && r_vr_lh_axes_on )
+		{
+			// the left hand (universal, or the arm of the weapon during a manual reload): straight from its axes, like the weapon in the
+			// right hand, so that the pose offsets turn it around its own axes and Euler angles can't spin it
+			for( int r = 0; r < 3; r++ )
+			{
+				g_studio.rotationmatrix[r][0] = r_vr_lh_axes[0][r] * scale;
+				g_studio.rotationmatrix[r][1] = r_vr_lh_axes[1][r] * scale;
+				g_studio.rotationmatrix[r][2] = r_vr_lh_axes[2][r] * scale;
+			}
 		}
 	}
 
@@ -4403,6 +4416,10 @@ static void R_VRDrawLeftHand( qboolean drop )
 	vr_rl_left_t rld;
 	qboolean from_weapon = false, lfist = false;
 	float fist_scale = 0.0f;
+	vec3_t lh_axes[3];
+	qboolean lh_axes_on = false;
+
+	memset( &rld, 0, sizeof( rld ));
 
 	if( VR_ClimbHide())
 		return;
@@ -4422,6 +4439,14 @@ static void R_VRDrawLeftHand( qboolean drop )
 			return;
 
 		from_weapon = rld.weapon_model;
+	}
+
+	if( rld.axes_on )
+	{
+		VectorCopy( rld.axes[0], lh_axes[0] );
+		VectorCopy( rld.axes[1], lh_axes[1] );
+		VectorCopy( rld.axes[2], lh_axes[2] );
+		lh_axes_on = true;
 	}
 
 	// a free left hand that can punch is the right fist model, mirrored
@@ -4458,9 +4483,10 @@ static void R_VRDrawLeftHand( qboolean drop )
 	}
 	else
 	{
-		if( !VR_GetLeftHandPose( origin, angles ))
+		if( !VR_GetLeftHandPoseAxes( origin, angles, NULL, lh_axes ))
 			return;
 
+		lh_axes_on = true;
 		mod = gEngfuncs.Mod_ForName( VR_LeftHandModel(), false, true );
 	}
 
@@ -4522,6 +4548,15 @@ static void R_VRDrawLeftHand( qboolean drop )
 	VR_NoteLeftDraw( lfist ? 1 : ( from_weapon ? 2 : 0 ));
 	tr.fFlipViewModel = lfist;	// a mirrored weapon (the flare) must not mirror the left hand too. The fist is mirrored on purpose
 	r_vr_lfist = lfist;
+
+	if( lh_axes_on && !lfist )
+	{
+		VectorCopy( lh_axes[0], r_vr_lh_axes[0] );
+		VectorCopy( lh_axes[1], r_vr_lh_axes[1] );
+		VectorCopy( lh_axes[2], r_vr_lh_axes[2] );
+		r_vr_lh_axes_on = true;
+	}
+
 	VR_SetHandPass( true );
 	VR_SetLeftFistPass( lfist );
 	g_studio.interpolate = false;
@@ -4531,6 +4566,7 @@ static void R_VRDrawLeftHand( qboolean drop )
 	VR_SetLeftFistPass( false );
 	VR_SetHandPass( false );
 	r_vr_lfist = false;
+	r_vr_lh_axes_on = false;
 	tr.fFlipViewModel = false;
 
 	// the clip plane may have been left on by the last arm mesh

@@ -138,8 +138,10 @@ qboolean VR_GetLeftHandPose( vec3_t origin, vec3_t angles );
 float VR_GetLeftHandScale( void );
 const char *VR_LeftHandModel( void );
 void VR_SetHandPass( qboolean left );
-void VR_ComposeLocalAngles( const vec3_t base, float pitch_up, float yaw, float roll, vec3_t out );	// turn an orientation around its own axes
+void VR_TurnFrame( vec3_t frame[3], vec3_t carried[3], float pitch, float yaw, float roll );	// turn a frame (and vectors that travel with it) around its own axes
+void VR_AxesToAngles( const vec3_t f, const vec3_t l, const vec3_t u, vec3_t angles );	// entity angles of an orientation (the pitch is stored negated)
 qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs );
+qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs, vec3_t axes[3] );
 qboolean VR_GetHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up );
 void VR_GetHeadGame( vec3_t pos, float *yaw );
 
@@ -152,6 +154,8 @@ typedef struct
 	float		frame;
 	float		scale;
 	vec3_t		origin, angles;
+	qboolean	axes_on;	// draw straight from axes (forward, left, up), the angles are only an approximation of them
+	vec3_t		axes[3];
 } vr_rl_left_t;
 
 void VR_ReloadInitCvars( void );

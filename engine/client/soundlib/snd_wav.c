@@ -16,6 +16,7 @@ GNU General Public License for more details.
 
 #include <stddef.h>
 #include "soundlib.h"
+#include "snd_wavconv.h"
 
 static const byte *iff_data;
 static const byte *iff_dataPtr;
@@ -203,14 +204,44 @@ qboolean Sound_LoadWAV( const char *name, const byte *buffer, fs_offset_t filesi
 		return false;
 	}
 
-	iff_dataPtr += 8;
-	int fmt = GetLittleShort();
+	// the fmt chunk as it is in the file, to read what the sequential reads below skip
+	const byte *fmtp = iff_dataPtr + 8;
+	int fmtlen = iff_chunkLen;
 
-	if( fmt != 1 )
+	iff_dataPtr += 8;
+	int fmt = GetLittleShort() & 0xFFFF;
+	int wconv = 0, wbits = 0, wblock = 0;
+	const byte *wextra = NULL;
+	int wextrasize = 0;
+
+	// WAVE_FORMAT_EXTENSIBLE: the real format is the first two bytes of the sub-format GUID
+	if( fmt == 0xFFFE && fmtlen >= 40 )
+		fmt = fmtp[24] | ( fmtp[25] << 8 );
+
+	if( fmtlen >= 16 )
+	{
+		wblock = WavConv_Rd16( fmtp + 12 ) & 0xFFFF;
+		wbits = WavConv_Rd16( fmtp + 14 ) & 0xFFFF;
+	}
+
+	// 24 / 32 bit, float and ADPCM files are turned into 16 bit below
+	if( WavConv_Wanted( fmt, wbits ))
+	{
+		wconv = fmt;
+
+		if( fmtlen >= 18 && ( fmt == WAVC_TAG_MSADPCM || fmt == WAVC_TAG_IMAADPCM ))
+		{
+			wextra = fmtp + 18;
+			wextrasize = Q_min( WavConv_Rd16( fmtp + 16 ) & 0xFFFF, fmtlen - 18 );
+		}
+	}
+
+	if( fmt != 1 && !wconv )
 	{
 		if( fmt != 85 )
 		{
-			Con_DPrintf( S_ERROR "%s: %s not a microsoft PCM format\n", __func__, name );
+			// always say it: a file that does not load is replaced by a silent one
+			Con_Printf( S_ERROR "%s: %s has an unsupported WAV format (tag %d, %d bit)\n", __func__, name, fmt, wbits );
 			return false;
 		}
 		else
@@ -231,7 +262,7 @@ qboolean Sound_LoadWAV( const char *name, const byte *buffer, fs_offset_t filesi
 	iff_dataPtr += 6;
 
 	sound.width = GetLittleShort() / 8;
-	if( mpeg_stream ) sound.width = 2; // mp3 always 16bit
+	if( mpeg_stream || wconv ) sound.width = 2; // mp3 is always 16 bit and converted files are made 16 bit
 
 	if( sound.width != 1 && sound.width != 2 )
 	{
@@ -275,6 +306,47 @@ qboolean Sound_LoadWAV( const char *name, const byte *buffer, fs_offset_t filesi
 	}
 
 	iff_dataPtr += 4;
+
+	if( wconv )
+	{
+		size_t dlen = (uint)GetLittleLong();
+		size_t avail = iff_end - iff_dataPtr;
+		size_t maxframes, frames;
+		int16_t *pcm;
+
+		if( dlen > avail )
+			dlen = avail;
+
+		maxframes = WavConv_MaxFrames( wconv, dlen, sound.channels, wbits, wblock );
+
+		if( !maxframes )
+		{
+			Con_Printf( S_ERROR "%s: %s cannot be converted (tag %d, %d bit)\n", __func__, name, wconv, wbits );
+			return false;
+		}
+
+		pcm = (int16_t *)Mem_Malloc( host.soundpool, ( maxframes * sound.channels + 16 ) * sizeof( int16_t ));
+		frames = WavConv_ToPCM16( wconv, iff_dataPtr, dlen, sound.channels, wbits, wblock, wextra, wextrasize, pcm, maxframes );
+
+		if( !frames )
+		{
+			Con_Printf( S_ERROR "%s: %s cannot be converted (tag %d, %d bit)\n", __func__, name, wconv, wbits );
+			Mem_Free( pcm );
+			return false;
+		}
+
+		Con_DPrintf( "%s: %s converted to 16 bit (tag %d, %d bit, %d Hz, %d channels)\n", __func__, name, wconv, wbits, (int)sound.rate, sound.channels );
+
+		sound.type = WF_PCMDATA;
+		sound.width = 2;
+		sound.samples = (uint)frames;
+		sound.size = frames * sound.channels * sizeof( int16_t );
+		sound.wav = (byte *)pcm;
+		sound.loopstart = 0;
+		ClearBits( sound.flags, SOUND_LOOPED );
+		return true;
+	}
+
 	int samples = GetLittleLong() / sound.width;
 
 	if( sound.samples )

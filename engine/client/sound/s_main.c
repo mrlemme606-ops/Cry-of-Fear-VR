@@ -1880,6 +1880,29 @@ with a short fade in and out so that the cut cannot click. The files themselves 
 after a |, used when the first file is not there.
 ===============
 */
+// vr_rl_debug: did the sound really start? (a channel that holds it, and how loud it is)
+static void S_VRSegReport( const char *what, const sfx_t *sfx )
+{
+	int i, found = 0;
+
+	if( !Cvar_VariableInteger( "vr_rl_debug" ))
+		return;
+
+	for( i = 0; i < snd.total_channels; i++ )
+	{
+		const channel_t *ch = &snd.channels[i];
+
+		if( ch->sfx != sfx )
+			continue;
+
+		Con_Printf( "vr_playseg: %s is playing on channel %d (left %d, right %d, master %d)\n", what, i, ch->leftvol, ch->rightvol, ch->master_vol );
+		found++;
+	}
+
+	if( !found )
+		Con_Printf( "vr_playseg: %s was started but no channel holds it (muted, or dropped)\n", what );
+}
+
 static void S_VRPlaySeg_f( void )
 {
 	char	list[128], name[MAX_QPATH], *path, *alt;
@@ -1929,12 +1952,22 @@ static void S_VRPlaySeg_f( void )
 	sfx = S_FindName( name, &incache );
 
 	if( !sfx )
+	{
+		Con_Printf( "vr_playseg: no room for '%s' (name too long or no free sound slot)\n", name );
 		return;
+	}
 
 	if( !sfx->cache )
 	{
 		src = S_FindName( path, NULL );
 		w = src ? S_LoadSound( src ) : NULL;
+
+		// a file the engine could not read is replaced by a second of silence (type 0): say so, there is nothing to cut or play
+		if( w && w->type != WF_PCMDATA )
+		{
+			Con_Printf( S_ERROR "vr_playseg: '%s' could not be loaded (missing, or a WAV format the engine can't read), it stays silent\n", path );
+			return;
+		}
 
 		// only plain PCM can be cut; anything else is played whole
 		if( !w || !w->buffer || FBitSet( w->flags, SOUND_STREAM ) || w->samples < 16 || ( w->width != 1 && w->width != 2 ) || w->channels < 1 )
@@ -1949,6 +1982,8 @@ static void S_VRPlaySeg_f( void )
 			if( at )
 				S_StartSound( pos, 0, CHAN_AUTO, S_RegisterSound( path ), volume, ATTN_NORM, PITCH_NORM, 0 );
 			else S_StartLocalSound( path, volume, false );
+
+			S_VRSegReport( path, src );
 			return;
 		}
 
@@ -1995,8 +2030,9 @@ static void S_VRPlaySeg_f( void )
 					}
 					else
 					{
-						byte *v = sc->buffer + at * w->channels + ch;
-						*v = (byte)( 128 + ( (int)*v - 128 ) * gain );
+						// 8 bit sounds are signed once loaded
+						signed char *v = (signed char *)sc->buffer + at * w->channels + ch;
+						*v = (signed char)( *v * gain );
 					}
 				}
 			}
@@ -2008,6 +2044,8 @@ static void S_VRPlaySeg_f( void )
 	if( at )
 		S_StartSound( pos, 0, CHAN_AUTO, S_RegisterSound( name ), volume, ATTN_NORM, PITCH_NORM, 0 );
 	else S_StartLocalSound( name, volume, false );
+
+	S_VRSegReport( name, sfx );
 }
 
 static void S_Play_f( void )

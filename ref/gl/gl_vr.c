@@ -2218,45 +2218,67 @@ float VR_GetLeftHandScale( void )
 // the universal left hand: the left arm of a viewmodel, at the left controller
 /*
 ===============
-VR_ComposeLocalAngles
+VR_TurnFrame
 
-Turns an orientation (Quake angles) by pitch / yaw / roll as seen from the object itself, and gives the angles of the result.
-Adding the three angles to the angles of the controller turns it around the axes of the WORLD: a yaw added to a hand that points
-downwards swings it around in a circle, and the more the hand is tilted the less the angles mean what they say. Turned around its own
-axes (pitch around its left axis, yaw around its up axis, roll around its forward axis) it stays fixed to the controller whatever the
-numbers are. pitch_up is positive when the nose goes up, like the offsets of the weapon.
+Turns a frame (forward, left, up) around its own axes, and every vector in carried[] with it: first yaw around its up axis, then pitch
+around its left axis, then roll around its forward axis. The order and the signs are those of the weapon in the right hand
+(vr_vm_pitch / yaw / roll): positive pitch is the nose going down, positive yaw turns to the left, positive roll lifts the left side.
+
+Adding pitch / yaw / roll to the Euler angles of the controller turns the object around the axes of the WORLD instead: a yaw added to
+a hand that points downwards swings it around in a circle, and the more the hand is tilted the less the numbers mean what they say.
 ===============
 */
-void VR_ComposeLocalAngles( const vec3_t base, float pitch_up, float yaw, float roll, vec3_t out )
+void VR_TurnFrame( vec3_t frame[3], vec3_t carried[3], float pitch, float yaw, float roll )
 {
-	vec3_t f0, r0, u0, l0, off, fo, ro, uo, f, r, u;
-	float xy;
+	int i;
 
-	if( !pitch_up && !yaw && !roll )
+	if( yaw )
 	{
-		VectorCopy( base, out );
-		return;
+		for( i = 0; i < 2; i++ ) VR_RotateAxis( frame[i], frame[2], yaw );
+		for( i = 0; i < 3; i++ ) VR_RotateAxis( carried[i], frame[2], yaw );
 	}
 
-	AngleVectors( base, f0, r0, u0 );
-	VectorNegate( r0, l0 );
-	VectorSet( off, -pitch_up, yaw, roll );
-	AngleVectors( off, fo, ro, uo );
+	if( pitch )
+	{
+		VR_RotateAxis( frame[0], frame[1], pitch );
+		VR_RotateAxis( frame[2], frame[1], pitch );
+		for( i = 0; i < 3; i++ ) VR_RotateAxis( carried[i], frame[1], pitch );
+	}
 
-	// the axes of the offset, which are given as forward / left / up components, in the frame of the base orientation
-	VectorScale( f0, fo[0], f ); VectorMA( f, fo[1], l0, f ); VectorMA( f, fo[2], u0, f );
-	VectorScale( f0, ro[0], r ); VectorMA( r, ro[1], l0, r ); VectorMA( r, ro[2], u0, r );
-	VectorScale( f0, uo[0], u ); VectorMA( u, uo[1], l0, u ); VectorMA( u, uo[2], u0, u );
-
-	xy = sqrt( f[0] * f[0] + f[1] * f[1] );
-	out[PITCH] = RAD2DEG( atan2( -f[2], xy ));
-	out[YAW] = xy > 0.0001f ? RAD2DEG( atan2( f[1], f[0] )) : base[YAW];
-	out[ROLL] = RAD2DEG( atan2( -r[2], u[2] ));
+	if( roll )
+	{
+		VR_RotateAxis( frame[1], frame[0], roll );
+		VR_RotateAxis( frame[2], frame[0], roll );
+		for( i = 0; i < 3; i++ ) VR_RotateAxis( carried[i], frame[0], roll );
+	}
 }
 
-qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
+// entity angles of an orientation. the game stores the pitch of a model negated
+void VR_AxesToAngles( const vec3_t f, const vec3_t l, const vec3_t u, vec3_t angles )
 {
-	vec3_t shift;
+	float xy = sqrt( f[0] * f[0] + f[1] * f[1] );
+
+	angles[PITCH] = -RAD2DEG( atan2( -f[2], xy ));
+	angles[YAW] = xy > 0.0001f ? RAD2DEG( atan2( f[1], f[0] )) : RAD2DEG( atan2( -l[0], l[1] ));
+	angles[ROLL] = RAD2DEG( atan2( l[2], u[2] ));
+}
+
+/*
+===============
+VR_GetLeftHandPoseAxes
+
+The universal left hand: the left arm of a viewmodel, at the left controller. ofs = the offsets of a pose (manual reload): x y z along
+the hand, then pitch yaw roll.
+
+The pose turns the hand around the CONTROLLER: the grip offsets (the base ones and the pose's x y z) are measured in the turned frame
+of the controller, so the hand pivots at the spot where it is held and stays on the controller whatever pitch and yaw are, the way
+the weapon in the right hand does. With no turn the result is exactly what it always was. The hand is then drawn straight from
+axes (Euler angles can not tell a hand that points up or down from a roll).
+===============
+*/
+qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs, vec3_t axes[3] )
+{
+	vec3_t C[3], M[3], q, r;
 	float xy, pitch, yaw, roll;
 	float o[6] = { 0, 0, 0, 0, 0, 0 };
 
@@ -2275,13 +2297,6 @@ qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 			return false;
 	}
 
-	VectorScale( vr.hand[0].fwd, vr_lh_grip_x.value + o[0], shift );
-	VectorSubtract( vr.hand[0].pos, shift, origin );
-	VectorScale( vr.hand[0].left, vr_lh_grip_y.value + o[1], shift );
-	VectorSubtract( origin, shift, origin );
-	VectorScale( vr.hand[0].up, vr_lh_grip_z.value + o[2], shift );
-	VectorSubtract( origin, shift, origin );
-
 	xy = sqrt( vr.hand[0].fwd[0] * vr.hand[0].fwd[0] + vr.hand[0].fwd[1] * vr.hand[0].fwd[1] );
 	pitch = RAD2DEG( atan2( -vr.hand[0].fwd[2], xy ));
 	yaw = RAD2DEG( atan2( vr.hand[0].fwd[1], vr.hand[0].fwd[0] ));
@@ -2290,12 +2305,29 @@ qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 	if( vr_lh_flip_roll.value )
 		roll = -roll;
 
-	angles[PITCH] = -( pitch + vr_lh_pitch.value );
-	angles[YAW] = yaw + vr_lh_yaw.value;
-	angles[ROLL] = roll + vr_lh_roll.value;
+	// how the hand model is oriented when the pose does not turn it (Quake angles: pitch positive = down)
+	VectorSet( q, pitch + vr_lh_pitch.value, yaw + vr_lh_yaw.value, roll + vr_lh_roll.value );
+	AngleVectors( q, M[0], r, M[2] );
+	VectorNegate( r, M[1] );
 
-	// the offsets of a pose (manual reload) turn the hand around its own axes, not around the world's
-	VR_ComposeLocalAngles( angles, o[3], o[4], o[5], angles );
+	// the controller's frame, which the pose turns the hand around
+	VectorCopy( vr.hand[0].fwd, C[0] );
+	VectorCopy( vr.hand[0].left, C[1] );
+	VectorCopy( vr.hand[0].up, C[2] );
+
+	VR_TurnFrame( C, M, o[3], o[4], o[5] );
+
+	VectorMA( vr.hand[0].pos, -( vr_lh_grip_x.value + o[0] ), C[0], origin );
+	VectorMA( origin, -( vr_lh_grip_y.value + o[1] ), C[1], origin );
+	VectorMA( origin, -( vr_lh_grip_z.value + o[2] ), C[2], origin );
+
+	VectorCopy( M[0], axes[0] );
+	VectorCopy( M[1], axes[1] );
+	VectorCopy( M[2], axes[2] );
+
+	if( o[3] || o[4] || o[5] )
+		VR_AxesToAngles( M[0], M[1], M[2], angles );
+	else VectorSet( angles, -q[PITCH], q[YAW], q[ROLL] );
 
 	// the hand is stopped by walls and pushed by the other hand (gl_vr_melee.c)
 	{
@@ -2306,6 +2338,13 @@ qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 	}
 
 	return true;
+}
+
+qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
+{
+	vec3_t axes[3];
+
+	return VR_GetLeftHandPoseAxes( origin, angles, ofs, axes );
 }
 
 qboolean VR_GetLeftHandPose( vec3_t origin, vec3_t angles )
