@@ -18,6 +18,8 @@ GNU General Public License for more details.
 #include "soundlib.h"
 #include "snd_wavconv.h"
 
+#define SOUND_RATE_FIX	44100	// what a rate that does not fit in 16 bits is brought down to
+
 static const byte *iff_data;
 static const byte *iff_dataPtr;
 static const byte *iff_end;
@@ -168,6 +170,36 @@ static qboolean StreamFindNextChunk( file_t *file, const char *name, int *last_c
 	}
 
 	return false;
+}
+
+// the rate of a sound is kept in 16 bits (wavdata_t), so 88.2 / 96 / 192 kHz files are brought down to 44.1 kHz here
+static void Sound_FixHighRate( void )
+{
+	size_t maxout;
+	int16_t *out;
+	size_t n;
+
+	if( sound.rate <= 65535 || sound.width != 2 || !sound.wav || !sound.samples )
+		return;
+
+	maxout = (size_t)( (double)sound.samples * SOUND_RATE_FIX / sound.rate ) + 2;
+	out = (int16_t *)Mem_Malloc( host.soundpool, maxout * sound.channels * sizeof( int16_t ));
+	n = WavConv_Resample16( (const int16_t *)sound.wav, sound.samples, sound.channels, sound.rate, SOUND_RATE_FIX, out );
+
+	if( !n )
+	{
+		Mem_Free( out );
+		return;
+	}
+
+	Con_DPrintf( "%s: %d Hz does not fit, brought down to %d Hz\n", __func__, (int)sound.rate, SOUND_RATE_FIX );
+
+	Mem_Free( sound.wav );
+	sound.wav = (byte *)out;
+	sound.loopstart = (uint)( (double)sound.loopstart * SOUND_RATE_FIX / sound.rate );
+	sound.samples = (uint)n;
+	sound.size = n * sound.channels * sizeof( int16_t );
+	sound.rate = SOUND_RATE_FIX;
 }
 
 /*
@@ -344,6 +376,7 @@ qboolean Sound_LoadWAV( const char *name, const byte *buffer, fs_offset_t filesi
 		sound.wav = (byte *)pcm;
 		sound.loopstart = 0;
 		ClearBits( sound.flags, SOUND_LOOPED );
+		Sound_FixHighRate();
 		return true;
 	}
 
@@ -446,6 +479,7 @@ qboolean Sound_LoadWAV( const char *name, const byte *buffer, fs_offset_t filesi
 		}
 	}
 
+	Sound_FixHighRate();
 	return true;
 }
 

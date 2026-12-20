@@ -334,4 +334,50 @@ static size_t WavConv_ToPCM16( int tag, const uint8_t *in, size_t insize, int ch
 	return 0;
 }
 
+/*
+The engine keeps the sample rate of a sound in 16 bits: a 96 kHz or 88.2 kHz file wraps around (96000 reads as 30464), is then
+"corrected" from the wrong rate and plays several times too slowly. A 16 bit sound of such a rate is brought down to outrate here,
+by averaging the input frames that fall into each output frame (so the high part that is left out does not fold back as noise).
+Gives the number of output frames. out needs ceil( frames * outrate / inrate ) + 1 frames.
+*/
+static size_t WavConv_Resample16( const int16_t *in, size_t frames, int channels, int inrate, int outrate, int16_t *out )
+{
+	double step = (double)inrate / (double)outrate;
+	size_t outframes = (size_t)( (double)frames / step ), i;
+	int ch;
+
+	if( inrate <= 0 || outrate <= 0 || channels < 1 || !frames )
+		return 0;
+
+	for( i = 0; i < outframes; i++ )
+	{
+		double a = (double)i * step, b = a + step;
+		size_t f0 = (size_t)a, f1 = (size_t)b;
+
+		if( f1 >= frames ) f1 = frames - 1;
+
+		for( ch = 0; ch < channels; ch++ )
+		{
+			double sum = 0.0, wsum = 0.0;
+			size_t f;
+
+			for( f = f0; f <= f1; f++ )
+			{
+				double lo = f > a ? (double)f : a;
+				double hi = ( f + 1 ) < b ? (double)( f + 1 ) : b;
+				double w = hi - lo;
+
+				if( w <= 0.0 ) continue;
+
+				sum += in[f * channels + ch] * w;
+				wsum += w;
+			}
+
+			out[i * channels + ch] = WavConv_Clamp16( (int)( wsum > 0.0 ? sum / wsum + ( sum < 0.0 ? -0.5 : 0.5 ) : 0.0 ));
+		}
+	}
+
+	return outframes;
+}
+
 #endif // SND_WAVCONV_H

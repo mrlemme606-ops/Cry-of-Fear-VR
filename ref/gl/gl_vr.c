@@ -2010,7 +2010,8 @@ qboolean VR_DualCutPlane( vec3_t n, vec3_t c )
 }
 
 static vec3_t vr_rl_cut_f, vr_rl_cut_l, vr_rl_cut_u;	// the basis of the weapon, for the cut of the left hand on the slide
-static qboolean vr_rl_cut_basis;
+static vec3_t vr_rl_cut_pos;	// and the point of it the plane sits on (the slide), instead of the controller
+static qboolean vr_rl_cut_basis, vr_rl_cut_pos_ok;
 
 void VR_ViewModelClip( qboolean on )
 {
@@ -2032,9 +2033,11 @@ void VR_ViewModelClip( qboolean on )
 	// the left hand drawn from the weapon's model by the manual reload: its own cut, and no cut at all for a magazine that fell
 	{
 		float rcut, rcp, rcy;
-		qboolean roff, rbasis;
+		qboolean roff, rbasis, rpos;
 
-		if( vr_left_pass && !vr_lfist_pass && VR_ReloadCut( &rcut, &rcp, &rcy, &roff, &rbasis, vr_rl_cut_f, vr_rl_cut_l, vr_rl_cut_u ))
+		vr_rl_cut_pos_ok = false;
+
+		if( vr_left_pass && !vr_lfist_pass && VR_ReloadCut( &rcut, &rcp, &rcy, &roff, &rbasis, vr_rl_cut_f, vr_rl_cut_l, vr_rl_cut_u, vr_rl_cut_pos, &rpos ))
 		{
 			if( roff )
 			{
@@ -2046,6 +2049,7 @@ void VR_ViewModelClip( qboolean on )
 			cp = DEG2RAD( rcp );
 			cy = DEG2RAD( rcy );
 			vr_rl_cut_basis = rbasis;
+			vr_rl_cut_pos_ok = rbasis && rpos;
 		}
 		else vr_rl_cut_basis = false;
 	}
@@ -2084,9 +2088,11 @@ void VR_ViewModelClip( qboolean on )
 		VectorScale( t, cos( cp ), n );
 		VectorMA( n, sin( cp ), hu, n );
 	}
-	VectorMA( vr.hand[hnd].pos, -cut, n, c );
+	VectorMA( vr_rl_cut_pos_ok ? vr_rl_cut_pos : vr.hand[hnd].pos, -cut, n, c );
 
 	// the weapon can be pushed back by a wall or by the other hand (gl_vr_melee.c): the cut goes with it, so the arm stays cut
+	// (not the hand on the slide: its plane is on the weapon, which is pushed back itself)
+	if( !vr_rl_cut_pos_ok )
 	{
 		vec3_t pb;
 
@@ -2096,7 +2102,7 @@ void VR_ViewModelClip( qboolean on )
 
 	// the right hand's weapon: the plane sits on the animated wrist and runs along the arm, so the cut stays at the
 	// same place of the arm whatever the animation does (the controller does not move with the slide of a shotgun)
-	if( !vr_lfist_pass && vr_follow_valid[vr_dual_pass ? 2 : ( vr_left_pass ? 1 : 0 )] && ( vr_dual_pass ? vr_dual_follow.value : vr_cut_follow.value ) != 0.0f )
+	if( !vr_lfist_pass && !vr_rl_cut_pos_ok && vr_follow_valid[vr_dual_pass ? 2 : ( vr_left_pass ? 1 : 0 )] && ( vr_dual_pass ? vr_dual_follow.value : vr_cut_follow.value ) != 0.0f )
 	{
 		int sd = vr_dual_pass ? 2 : ( vr_left_pass ? 1 : 0 );
 		vec3_t wrist;

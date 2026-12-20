@@ -206,7 +206,9 @@ void VR_CenterAccum( const float *p );
 void VR_CenterFinish( void );
 const float *VR_ReloadRightOffsets( void );
 qboolean VR_ReloadLeftDraw( vr_rl_left_t *d );
-qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up );
+qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// a shell in the left hand (shotgun)
+qboolean VR_ReloadBoltFollows( const char *bonename );	// this bone (the left arm) moves with the pump
+qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up, vec3_t pos, qboolean *has_pos );
 qboolean VR_ReloadDropDraw( vr_rl_left_t *d );
 void VR_ReloadDropEnd( void );
 

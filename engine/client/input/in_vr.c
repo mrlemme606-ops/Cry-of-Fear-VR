@@ -98,6 +98,8 @@ static CVAR_DEFINE_AUTO( vr_in_reload_finish, "0", 0, "(internal) a manual reloa
 static CVAR_DEFINE_AUTO( vr_in_rack, "0", 0, "(internal) counts the times a slide / bolt was pulled back: each one throws a round out of the weapon" );
 static CVAR_DEFINE_AUTO( vr_in_clip_set, "-1", 0, "(internal) set the rounds in the weapon you hold to this number (the magazine was taken out, or put back in), then back to -1" );
 static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
+static CVAR_DEFINE_AUTO( vr_in_reserve, "-1", 0, "(internal) rounds of its kind that you carry besides the weapon's own clip (-1 = not known)" );
+static CVAR_DEFINE_AUTO( vr_in_shell, "0", 0, "(internal) a shell was put into the weapon by hand: one round from your supply goes into the weapon" );
 static double vr_clothes_time;
 static qboolean vr_clothes_seen;
 static CVAR_DEFINE_AUTO( vr_in_ourmenu, "0", 0, "(internal) the mod's own pause menu is open (the panel is not scaled up then)" );
@@ -566,7 +568,10 @@ The reload of a weapon takes as long as its reload animation because the weapon 
 #define CBW_NEXT_SECONDARY	464
 #define CBW_NEXT_UNK	468
 #define CBW_NEXT_IDLE	472
+#define CBW_AMMO_TYPE	476	// which kind of ammo the weapon uses (index into the player's ammo list)
 #define CBW_CLIP	484
+#define CBP_AMMO	9536	// the player's ammo list: the rounds carried, one int per kind
+#define IN_VR_SHELL_MAX	5	// the shotgun holds 5 shells (its own reload stops at 5)
 #define CBW_INRELOAD	496
 #define CBP_NEXT_ATTACK	776
 
@@ -679,6 +684,52 @@ static void IN_VRWeaponTick( void )
 	{
 		clip_shown = clip;
 		Cvar_DirectSetValue( &vr_in_clip, (float)clip );
+	}
+
+	// the rounds carried besides the clip (shells to put into a shotgun by hand)
+	{
+		static int reserve_shown = -2;
+		int reserve = -1;
+
+		if( w && player )
+		{
+			int kind = *(int *)( w + CBW_AMMO_TYPE );
+
+			if( kind >= 0 && kind < 64 )
+				reserve = *(int *)( player + CBP_AMMO + 4 * kind );
+		}
+
+		if( reserve != reserve_shown )
+		{
+			reserve_shown = reserve;
+			Cvar_DirectSetValue( &vr_in_reserve, (float)reserve );
+		}
+	}
+
+	// a shell was put into the weapon by hand: one round goes from the supply into the clip, as the game's own reload does it
+	if( vr_in_shell.value >= 0.5f )
+	{
+		if( w && player && !*(int *)( w + CBW_INRELOAD ))
+		{
+			int kind = *(int *)( w + CBW_AMMO_TYPE );
+
+			if( kind >= 0 && kind < 64 )
+			{
+				int *reserve = (int *)( player + CBP_AMMO + 4 * kind );
+
+				if( *reserve > 0 && clip >= 0 && clip < IN_VR_SHELL_MAX )
+				{
+					*reserve -= 1;
+					*(int *)( w + CBW_CLIP ) = clip + 1;
+					clip++;
+
+					if( Cvar_VariableInteger( "vr_rl_debug" ))
+						Con_Printf( "VR reload: a shell went in (%d -> %d in the weapon, %d left)\n", clip - 1, clip, *reserve );
+				}
+			}
+		}
+
+		Cvar_DirectSetValue( &vr_in_shell, 0.0f );
 	}
 
 	// the magazine was taken out (0 rounds) or put back (what it had): the number the game shows and shoots with
@@ -1033,6 +1084,8 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_rack );
 	Cvar_RegisterVariable( &vr_in_clip );
 	Cvar_RegisterVariable( &vr_in_clip_set );
+	Cvar_RegisterVariable( &vr_in_reserve );
+	Cvar_RegisterVariable( &vr_in_shell );
 	Cvar_RegisterVariable( &vr_in_padlock );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );

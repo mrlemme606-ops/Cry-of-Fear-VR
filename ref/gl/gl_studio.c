@@ -214,6 +214,8 @@ static qboolean R_StudioIsDualDraw( void )
 static qboolean r_force_builtin;	// the left weapon of a dual wield: draw it with this renderer
 static qboolean r_vr_viewmodel;	// the weapon is being drawn at the VR hand
 static cl_entity_t vr_lhand_ent;	// the universal left hand
+static cl_entity_t vr_shell_ent;	// the shotgun shell in the left hand (manual reload)
+static float r_vr_shell_scale;
 float r_sky_scale;		// > 0 while a sky model is drawn: shrinks it to fit the far clip plane
 static float r_vr_lscale;		// > 0: size of the left hand when it is drawn from the weapon model
 static qboolean r_vr_lfist;		// the left hand is the mirrored fist model (v_actions)
@@ -635,6 +637,8 @@ static void R_StudioSetUpTransform( cl_entity_t *e )
 			scale = VR_GetViewModelScale();
 		else if( r_vr_viewmodel && e == &vr_lhand_ent )
 			scale = r_vr_lscale > 0.0f ? r_vr_lscale : VR_GetLeftHandScale();
+		else if( e == &vr_shell_ent && r_vr_shell_scale > 0.0f )
+			scale = r_vr_shell_scale;
 		else if( r_sky_scale > 0.0f )
 			scale = r_sky_scale;
 
@@ -2184,8 +2188,17 @@ static void R_VRAdjustBones( void )
 		}
 	}
 
+	// no bolt bone found is fine for the shotgun: its left arm still goes with the pump
 	if( bolt < 0 )
-		return;
+	{
+		qboolean any = false;
+
+		for( int b = 0; b < m_pStudioHeader->numbones && !any; b++ )
+			any = VR_ReloadBoltFollows( pbones[b].name );
+
+		if( !any )
+			return;
+	}
 
 	// model axes -> world, including the weapon scale
 	Matrix3x4_VectorRotate( g_studio.rotationmatrix, off, woff );
@@ -2193,9 +2206,9 @@ static void R_VRAdjustBones( void )
 	for( int b = 0; b < m_pStudioHeader->numbones; b++ )
 	{
 		int p = b;
-		qboolean under = false;
+		qboolean under = VR_ReloadBoltFollows( pbones[b].name );
 
-		while( p >= 0 )
+		while( p >= 0 && bolt >= 0 && !under )
 		{
 			if( p == bolt )
 			{
@@ -4403,6 +4416,67 @@ The universal left hand: the left arm of another weapon's model (the switchblade
 at the left controller. The right arm and the weapon itself are not drawn, see vr_lhand_hide_bones.
 =================
 */
+/*
+===============
+R_VRDrawHeldShell
+
+The shell in the left hand while a shotgun is loaded by hand (gl_vr_reload.c).
+===============
+*/
+static void R_VRDrawHeldShell( void )
+{
+	vec3_t origin, angles;
+	char name[64];
+	float scale = 1.0f;
+	cl_entity_t *saved_ent = RI.currententity;
+	model_t *saved_model = RI.currentmodel;
+	float saved_blend = tr.blend;
+	studiohdr_t *hdr;
+	model_t *mod;
+
+	if( !VR_ReloadShellDraw( origin, angles, &scale, name, sizeof( name )))
+		return;
+
+	mod = gEngfuncs.Mod_ForName( name, false, true );
+
+	if( !mod || mod->type != mod_studio )
+		return;
+
+	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
+
+	if( !hdr || hdr->numseq <= 0 )
+		return;
+
+	memset( &vr_shell_ent, 0, sizeof( vr_shell_ent ));
+	vr_shell_ent.model = mod;
+	vr_shell_ent.index = 4001;	// no real entity, so no light is ever attached to it
+	VectorCopy( origin, vr_shell_ent.origin );
+	VectorCopy( angles, vr_shell_ent.angles );
+	VectorCopy( origin, vr_shell_ent.curstate.origin );
+	VectorCopy( angles, vr_shell_ent.curstate.angles );
+	vr_shell_ent.curstate.sequence = 0;
+	vr_shell_ent.curstate.frame = 0.0f;
+	vr_shell_ent.curstate.rendermode = kRenderNormal;
+	vr_shell_ent.curstate.renderamt = 255;
+
+	RI.currententity = &vr_shell_ent;
+	RI.currentmodel = mod;
+	tr.blend = 1.0f;
+	r_vr_shell_scale = scale;
+
+	g_studio.interpolate = false;
+	R_StudioSetupTimings();
+	R_StudioDrawModelInternal( &vr_shell_ent, STUDIO_RENDER );
+	g_studio.interpolate = true;
+
+	r_vr_shell_scale = 0.0f;
+	pglDisable( GL_CLIP_PLANE0 );
+
+	RI.currententity = saved_ent;
+	RI.currentmodel = saved_model;
+	tr.blend = saved_blend;
+}
+
 static void R_VRDrawLeftHand( qboolean drop )
 {
 	vec3_t origin, angles;
@@ -4892,6 +4966,7 @@ void R_DrawViewModel( void )
 	{
 		R_VRDrawLeftHand( false );
 		R_VRDrawLeftHand( true );
+		R_VRDrawHeldShell();
 		VR_DrawArmCap();
 		g_studio.interpolate = true;
 

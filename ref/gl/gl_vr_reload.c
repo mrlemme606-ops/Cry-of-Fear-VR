@@ -52,6 +52,7 @@ typedef struct
 	qboolean	reload;		// manual reloading is supported (otherwise only the two-handed grip)
 	qboolean	aim2h;		// the left hand steers the gun when held with two hands
 	qboolean	force_rack;	// the bolt always has to be worked (the empty animation of this gun is not known)
+	int		shells;		// > 0: a pump gun loaded shell by shell by hand, this many fit (the shotgun). The pump is bolt_bone
 } vr_rl_def_t;
 
 static const vr_rl_def_t rl_defs[] =
@@ -65,7 +66,8 @@ static const vr_rl_def_t rl_defs[] =
 	{ "v_m16", 4, 40, -1, 0, "houseofbullets+bulatz", "cockpuller", "^l_", 2.5f, RULE_RACK, false, true, true, false },
 	// two-handed grip only, for now
 	{ "v_rifle", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, true, false },
-	{ "v_shotgun", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, true, false },
+	// the pump is found by name (vr_vm_dump_tex 2 lists the bones if none of these is it). It only moves for the eye: the pump works by the motion of your hand
+	{ "v_shotgun", -1, 0, -1, 0, "", "pump+^pump+forend+^slide", "^l_", 4.0f, RULE_NONE, false, false, true, false, 5 },
 	{ "v_revolver", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	{ "v_sledgehammer", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	{ "v_camera", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
@@ -147,6 +149,20 @@ static CVAR_DEFINE_AUTO( vr_rl_pouch_fwd, "3", FCVAR_ARCHIVE, "where the magazin
 static CVAR_DEFINE_AUTO( vr_rl_pouch_radius, "14", FCVAR_ARCHIVE, "how close your left hand has to be to the pouch to take a magazine" );
 static CVAR_DEFINE_AUTO( vr_rl_mag_radius, "10", FCVAR_ARCHIVE, "how close the magazine has to be to the magazine well to go in (also to pull it out by hand)" );
 static CVAR_DEFINE_AUTO( vr_rl_bolt_radius, "9", FCVAR_ARCHIVE, "how close your left hand has to be to the slide / bolt to grab it" );
+static CVAR_DEFINE_AUTO( vr_rl_sg_pull, "5", FCVAR_ARCHIVE, "shotgun: how far your left hand has to move along the gun to work the pump (units)" );
+static CVAR_DEFINE_AUTO( vr_rl_sg_eject, "1", FCVAR_ARCHIVE, "shotgun: 1 = working the pump when it did not need it throws the shell in the chamber out, like a real one. 0 = it does not" );
+static CVAR_DEFINE_AUTO( vr_rl_sg_gate_back, "7", FCVAR_ARCHIVE, "shotgun: where the shells go in, units behind the place where the left hand grips the gun" );
+static CVAR_DEFINE_AUTO( vr_rl_sg_gate_up, "-3", FCVAR_ARCHIVE, "shotgun: where the shells go in, units above the grip (negative = below)" );
+static CVAR_DEFINE_AUTO( vr_rl_sg_gate_side, "0", FCVAR_ARCHIVE, "shotgun: where the shells go in, units to the left of the grip" );
+static CVAR_DEFINE_AUTO( vr_rl_sg_gate_radius, "7", FCVAR_ARCHIVE, "shotgun: how close the shell has to be to where the shells go in" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_model, "models/shotgunshell.mdl", FCVAR_ARCHIVE, "the shell you hold in your left hand while loading the shotgun" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_x, "3", FCVAR_ARCHIVE, "the shell in the left hand: forward of the controller" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_y, "0", FCVAR_ARCHIVE, "the shell in the left hand: to the left of the controller" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_z, "0", FCVAR_ARCHIVE, "the shell in the left hand: above the controller" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_pitch, "0", FCVAR_ARCHIVE, "the shell in the left hand: pitch degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_yaw, "0", FCVAR_ARCHIVE, "the shell in the left hand: yaw degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_roll, "0", FCVAR_ARCHIVE, "the shell in the left hand: roll degrees" );
+static CVAR_DEFINE_AUTO( vr_rl_shell_scale, "1", FCVAR_ARCHIVE, "the shell in the left hand: size" );
 CVAR_DEFINE_AUTO( vr_rl_grip_x, "6", FCVAR_ARCHIVE, "centre of the grip sphere: along the weapon, from the weapon model's own origin (saved per weapon)" );
 CVAR_DEFINE_AUTO( vr_rl_grip_y, "0", FCVAR_ARCHIVE, "centre of the grip sphere: sideways" );
 CVAR_DEFINE_AUTO( vr_rl_grip_z, "0", FCVAR_ARCHIVE, "centre of the grip sphere: up" );
@@ -241,6 +257,19 @@ static struct
 	qboolean	drop_active, drop_hit;
 	vec3_t		drop_pos, drop_vel, drop_ang, drop_spin;
 	double		drop_last, drop_end;
+
+	// the shotgun: the pump you work with the left hand, and the shells you put in
+	qboolean	sg_init;
+	qboolean	sg_unpumped;	// a shot was fired: the pump has to be worked before the next one
+	qboolean	sg_unchambered;	// the gun was empty when the pump was worked: it needs another pump once shells are in
+	qboolean	sg_pumping;	// the left trigger is held on the gripped gun: the hand works the pump
+	int		sg_phase;	// 0 = not back yet, 1 = back (waiting for the pump to come forward)
+	float		sg_p0;		// where along the gun the hand was when the trigger went down
+	float		sg_pump_off;	// how far back the pump is shown, model units
+	int		sg_shot_seen;
+	qboolean	sg_holding;	// a shell is in the left hand
+	double		sg_last_time;
+	vec3_t		lb[3];		// the left controller's axes (the shell sits in them)
 } rl;
 
 static const float rl_zero[6];
@@ -474,6 +503,11 @@ static void RL_ForgetWeapon( void )
 	rl.own_valid = false;
 	rl.holding_own = false;
 	rl.drop_active = false;
+	rl.sg_init = false;
+	rl.sg_pumping = false;
+	rl.sg_holding = false;
+	rl.sg_pump_off = 0.0f;
+	rl.sg_phase = 0;
 	RL_Pulse( false );
 }
 
@@ -763,7 +797,7 @@ int VR_ReloadBoneZone( const char *bonename )
 	if( RL_InList( rl.def->mag_bones, bonename ))
 		return RLZ_MAG;
 
-	if( !Q_stricmp( rl.def->bolt_bone, bonename ))
+	if( RL_InList( rl.def->bolt_bone, bonename ))
 		return RLZ_BOLT;
 
 	return RLZ_NONE;
@@ -829,7 +863,7 @@ qboolean VR_ReloadBoneHidden( qboolean left_pass, const char *bonename, qboolean
 
 qboolean VR_ReloadIsBoltBone( const char *bonename )
 {
-	return rl.active && rl.def && !Q_stricmp( rl.def->bolt_bone, bonename );
+	return rl.active && rl.def && rl.def->bolt_bone[0] && RL_InList( rl.def->bolt_bone, bonename );
 }
 
 // how far the slide / bolt is pulled back, as a shift in model axes (the barrel points along +X)
@@ -852,7 +886,7 @@ qboolean VR_LeftGripping( void )
 // the left hand is busy with the gun in the right hand: it grips it, holds a magazine, or works the bolt. It has no collider then
 qboolean VR_ReloadLeftBusy( void )
 {
-	return rl.active && ( rl.twohand || rl.state == RL_HOLDMAG || rl.state == RL_BOLT );
+	return rl.active && ( rl.twohand || rl.sg_holding || rl.state == RL_HOLDMAG || rl.state == RL_BOLT );
 }
 
 // the left hand steers the gun: the weapon points from the right hand to the left hand
@@ -997,12 +1031,13 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 
 // The arm cut of the left hand drawn from the weapon model: its own distance and tilt (vr_rl_cut...), and with the hand on the slide the
 // plane follows the weapon, not the controller. off = no cut at all (the magazine that falls)
-qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up )
+qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up, vec3_t pos, qboolean *has_pos )
 {
 	const float *o;
 
 	*off = false;
 	*basis = false;
+	*has_pos = false;
 
 	if( !rl.active || !rl.def )
 		return false;
@@ -1027,6 +1062,14 @@ qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboo
 		VectorCopy( rl.gun_left, left );
 		VectorCopy( rl.gun_up, up );
 		*basis = true;
+
+		// the plane sits on the slide the hand holds, not on the controller: the controller turns and wobbles in the hand's grip, and the
+		// cut would go around with it and cut the hand. The slide is where the hand is, and it moves with the weapon and with the slide
+		if( rl.zone_have[RLZ_BOLT] )
+			VectorCopy( rl.zone[RLZ_BOLT], pos );
+		else VectorCopy( rl.gun_org, pos );
+
+		*has_pos = true;
 	}
 
 	return true;
@@ -1225,6 +1268,220 @@ static void RL_GripPoint( vec3_t out )
 	VectorMA( out, vr_rl_grip_z.value, rl.gun_up, out );
 }
 
+// ---------------------------------------------------------------------------------------------
+// the shotgun
+//
+// The pump: with the left hand gripping the gun, hold the left trigger and move the hand along the gun, back and forward. It works
+// wherever your hand is, whenever. A shot has to be followed by the pump back and forward, also the last one. Shells go in whenever
+// the gun is not full: take one from your hip with the left trigger, bring it to the loading gate under the gun. When the gun was
+// empty (the pump was worked on nothing), it needs one more pump once there are shells in.
+// ---------------------------------------------------------------------------------------------
+static int RL_Reserve( void )
+{
+	static cvar_t *cv;
+
+	if( !cv )
+		cv = gEngfuncs.pfnGetCvarPointer( "vr_in_reserve" );
+
+	return cv ? (int)cv->value : -1;
+}
+
+// where the shells go in: under the gun, a little behind the grip of the left hand
+static void RL_ShellGate( const vec3_t grip_pt, vec3_t out )
+{
+	VectorMA( grip_pt, -vr_rl_sg_gate_back.value, rl.gun_fwd, out );
+	VectorMA( out, vr_rl_sg_gate_up.value, rl.gun_up, out );
+	VectorMA( out, vr_rl_sg_gate_side.value, rl.gun_left, out );
+}
+
+static void RL_ShotgunTick( int buttons, int pressed, const vec3_t lpos, const vec3_t pouch, const vec3_t grip_pt, int *mask, qboolean *noswing )
+{
+	int clip = RL_TrueClip(), reserve = RL_Reserve(), maxclip = rl.def->shells;
+	qboolean trigger = ( buttons & ( 1 << RLB_LTRIGGER )) != 0;
+	qboolean can_load = clip >= 0 && clip < maxclip && reserve != 0;
+	float pull = Q_max( 1.0f, vr_rl_sg_pull.value ), dt = (float)( gp_cl->time - rl.sg_last_time );
+	float target = 0.0f;
+	vec3_t gate;
+
+	rl.sg_last_time = gp_cl->time;
+
+	if( dt <= 0.0f || dt > 0.2f )
+		dt = 0.011f;
+
+	// a gun taken out of the holster that has no round in it has nothing in the chamber
+	if( !rl.sg_init )
+	{
+		rl.sg_init = true;
+		rl.sg_unpumped = false;
+		rl.sg_unchambered = ( clip == 0 );
+		rl.sg_shot_seen = rl.shot_serial;
+		rl.sg_pumping = false;
+		rl.sg_holding = false;
+		rl.sg_pump_off = 0.0f;
+		rl.sg_phase = 0;
+	}
+
+	// a shot was fired
+	if( rl.shot_serial != rl.sg_shot_seen )
+	{
+		rl.sg_shot_seen = rl.shot_serial;
+		rl.sg_unpumped = true;
+		rl.sg_pumping = false;
+		rl.sg_phase = 0;
+	}
+
+	// ---- the pump ----
+	if( !rl.sg_pumping )
+	{
+		if( rl.twohand && !rl.sg_holding && ( pressed & ( 1 << RLB_LTRIGGER )))
+		{
+			rl.sg_pumping = true;
+			rl.sg_phase = 0;
+			rl.sg_p0 = DotProduct( lpos, rl.gun_fwd );
+		}
+	}
+	else if( !rl.twohand || !trigger )
+	{
+		// let go: the pump springs back, and nothing counts
+		rl.sg_pumping = false;
+		rl.sg_phase = 0;
+	}
+
+	if( rl.sg_pumping )
+	{
+		float d = rl.sg_p0 - DotProduct( lpos, rl.gun_fwd );	// toward you = back
+		float t = bound( 0.0f, d / pull, 1.0f );
+
+		target = t * RL_Travel();
+
+		if( rl.sg_phase == 0 && t >= 0.85f )
+		{
+			rl.sg_phase = 1;
+			RL_Sound( RLE_BOLTBACK );
+			RL_Haptic( 1200.0f );
+
+			// the pump was not needed: it throws the round in the chamber out
+			if( !rl.sg_unpumped && !rl.sg_unchambered && clip > 0 && vr_rl_sg_eject.value )
+			{
+				gEngfuncs.Cvar_SetValue( "vr_in_rack", (float)( ++rl.rack_serial ));
+
+				if( vr_rl_debug.value )
+					gEngfuncs.Con_Printf( "VR reload: the pump threw a shell out (%d -> %d)\n", clip, clip - 1 );
+			}
+		}
+		else if( rl.sg_phase == 1 && t <= 0.25f )
+		{
+			rl.sg_phase = 0;
+			RL_Sound( RLE_BOLTFWD );
+			RL_Haptic( 1500.0f );
+
+			rl.sg_unpumped = false;
+			rl.sg_unchambered = ( RL_TrueClip() <= 0 );
+
+			if( vr_rl_debug.value )
+				gEngfuncs.Con_Printf( "VR reload: the pump was worked (%s)\n", rl.sg_unchambered ? "nothing to chamber, shells needed" : "ready to shoot" );
+		}
+
+		// follow the hand closely, so the pump feels glued to it
+		rl.sg_pump_off += ( target - rl.sg_pump_off ) * Q_min( 1.0f, dt * 40.0f );
+	}
+	else
+	{
+		rl.sg_pump_off = Q_max( 0.0f, rl.sg_pump_off - dt * 40.0f );
+	}
+
+	rl.bolt_off = rl.sg_pump_off;
+
+	// ---- the shells ----
+	RL_ShellGate( grip_pt, gate );
+
+	if( rl.sg_holding )
+	{
+		float dg = RL_Dist( lpos, gate );
+
+		if( !can_load || rl.twohand )
+		{
+			// the gun filled up meanwhile, or the hand took hold of the gun
+			rl.sg_holding = false;
+		}
+		else if( dg < vr_rl_sg_gate_radius.value )
+		{
+			// the shell goes in, the game counts it (engine, vr_in_shell)
+			gEngfuncs.Cvar_SetValue( "vr_in_shell", 1.0f );
+			RL_Sound( RLE_INSERT );
+			RL_Haptic( 1800.0f );
+			rl.sg_holding = false;
+		}
+		else if( !trigger )
+		{
+			// let go of it
+			rl.sg_holding = false;
+
+			if( vr_rl_debug.value )
+				gEngfuncs.Con_Printf( "VR reload: the shell was let go\n" );
+		}
+	}
+	else if( !rl.twohand && !rl.sg_pumping && can_load && ( pressed & ( 1 << RLB_LTRIGGER )) && RL_Dist( lpos, pouch ) < vr_rl_pouch_radius.value )
+	{
+		rl.sg_holding = true;
+		RL_Sound( RLE_MAGGRAB );
+		RL_Haptic( 900.0f );
+	}
+
+	// ---- what the game must not see ----
+	*mask |= 1 << RLB_B;	// no reload button: the gun is loaded by hand
+
+	if( rl.sg_unpumped || rl.sg_unchambered )
+		*mask |= 1 << RLB_RTRIGGER;	// it can not shoot until the pump was worked
+
+	if( rl.sg_pumping || rl.sg_holding )
+	{
+		*mask |= 1 << RLB_LTRIGGER;
+		*noswing = true;
+	}
+
+	if( vr_rl_debug.value && gp_cl->time > rl.dbg_next )
+	{
+		rl.dbg_next = gp_cl->time + 0.5;
+		gEngfuncs.Con_Printf( "VR shotgun: clip %d, carried %d | %s%s%s | pump %.1f | hand to loading gate %.1f, to pouch %.1f\n", clip, reserve,
+			rl.sg_unpumped ? "needs the pump" : ( rl.sg_unchambered ? "needs shells and a pump" : "ready" ),
+			rl.sg_pumping ? ", pumping" : "", rl.sg_holding ? ", holding a shell" : "", rl.sg_pump_off, RL_Dist( lpos, gate ), RL_Dist( lpos, pouch ));
+	}
+}
+
+// the shell in the left hand: where, and what it is
+qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize )
+{
+	vec3_t F[3], M[3];
+	int i;
+
+	if( !rl.active || !rl.def || !rl.def->shells || !rl.sg_holding )
+		return false;
+
+	for( i = 0; i < 3; i++ )
+	{
+		VectorCopy( rl.lb[i], F[i] );
+		VectorCopy( rl.lb[i], M[i] );
+	}
+
+	VR_TurnFrame( F, M, vr_rl_shell_pitch.value, vr_rl_shell_yaw.value, vr_rl_shell_roll.value );
+
+	VectorMA( rl.lhand, vr_rl_shell_x.value, rl.lb[0], origin );
+	VectorMA( origin, vr_rl_shell_y.value, rl.lb[1], origin );
+	VectorMA( origin, vr_rl_shell_z.value, rl.lb[2], origin );
+
+	VR_AxesToAngles( M[0], M[1], M[2], angles );
+	*scale = vr_rl_shell_scale.value > 0.0f ? vr_rl_shell_scale.value : 1.0f;
+	Q_strncpy( model, vr_rl_shell_model.string, modelsize );
+	return model[0] != 0;
+}
+
+// the left arm of the weapon model goes with the pump while it is worked
+qboolean VR_ReloadBoltFollows( const char *bonename )
+{
+	return rl.active && rl.def && rl.def->shells && rl.sg_pump_off > 0.001f && RL_InList( rl.def->left_bones, bonename );
+}
+
 void VR_ReloadTick( void )
 {
 	static cvar_t *cv_buttons, *cv_menu;
@@ -1277,6 +1534,9 @@ void VR_ReloadTick( void )
 
 		rl.twohand = false;
 		rl.bolt_off = 0.0f;
+		rl.sg_pumping = false;
+		rl.sg_holding = false;
+		rl.sg_pump_off = 0.0f;
 
 		if( rl.mute_sent )
 		{
@@ -1312,6 +1572,9 @@ void VR_ReloadTick( void )
 	}
 
 	VectorCopy( lpos, rl.lhand );
+	VectorCopy( lfwd, rl.lb[0] );
+	VectorCopy( lleft, rl.lb[1] );
+	VectorCopy( lup, rl.lb[2] );
 
 	// how fast the left hand moves (a magazine let go of keeps that speed)
 	{
@@ -1367,7 +1630,7 @@ void VR_ReloadTick( void )
 	}
 
 	// weapons without manual reloading, or manual reloading switched off: only the two-handed grip
-	if( !rl.def->reload || !vr_rl_manual.value )
+	if(( !rl.def->reload && !rl.def->shells ) || !vr_rl_manual.value )
 	{
 		if( rl.state != RL_READY )
 			RL_SetState( RL_READY );
@@ -1415,6 +1678,21 @@ void VR_ReloadTick( void )
 
 	VectorCopy( pouch, rl.pouch_pos );
 	rl.pouch_valid = true;
+
+	// the shotgun is worked by hand in its own way (the pump, shell by shell)
+	if( rl.def->shells )
+	{
+		qboolean sg_noswing = false;
+
+		RL_ShotgunTick( buttons, pressed, lpos, pouch, grip_pt, &mask, &sg_noswing );
+
+		if( near_gun || rl.twohand )
+			mask |= 1 << RLB_LGRIP;
+
+		gEngfuncs.Cvar_SetValue( "vr_in_mask", (float)mask );
+		gEngfuncs.Cvar_SetValue( "vr_in_noswing", sg_noswing ? 1.0f : 0.0f );
+		return;
+	}
 
 	// the game may be doing a reload on its own (an empty gun, a keyboard key): hold the pose still for it
 	// the game plays a different reload animation when the gun was empty: that tells us even if the shooting
@@ -1730,6 +2008,20 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pouch_side );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pouch_fwd );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pouch_radius );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_pull );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_eject );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_gate_back );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_gate_up );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_gate_side );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_gate_radius );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_model );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_x );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_y );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_z );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_pitch );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_yaw );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_roll );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_shell_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_mag_radius );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_bolt_radius );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_grip_radius );
