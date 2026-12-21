@@ -154,6 +154,7 @@ typedef struct
 	float		frame;
 	float		scale;
 	vec3_t		origin, angles;
+	qboolean	seq_auto;	// seq is not known: the reload animation of the model is taken (its name says "reload")
 	qboolean	axes_on;	// draw straight from axes (forward, left, up), the angles are only an approximation of them
 	vec3_t		axes[3];
 } vr_rl_left_t;

@@ -4582,6 +4582,22 @@ static void R_VRDrawLeftHand( qboolean drop )
 	{
 		mstudioseqdesc_t *sd;
 
+		// a weapon whose animations are not known yet: the first one that is called "reload" (not the empty / start / end variants)
+		if( rld.seq_auto )
+		{
+			int found = -1;
+
+			for( int i = 0; i < hdr->numseq && found < 0; i++ )
+			{
+				const char *lb = ((mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex) + i )->label;
+
+				if( Q_stristr( lb, "reload" ) && !Q_stristr( lb, "empty" ) && !Q_stristr( lb, "noshot" ) && !Q_stristr( lb, "dry" ) && !Q_stristr( lb, "start" ) && !Q_stristr( lb, "end" ))
+					found = i;
+			}
+
+			rld.seq = found >= 0 ? found : 0;
+		}
+
 		idle = bound( 0, rld.seq, hdr->numseq - 1 );
 		sd = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex) + idle;
 		frame = sd->numframes > 1 ? bound( 0.0f, rld.frame, (float)( sd->numframes - 1 )) * 256.0f / ( sd->numframes - 1 ) : 0.0f;

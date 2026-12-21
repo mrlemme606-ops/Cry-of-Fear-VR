@@ -55,6 +55,13 @@ static CVAR_DEFINE_AUTO( vr_in_axis_grip, "-1", FCVAR_ARCHIVE, "which controller
 static CVAR_DEFINE_AUTO( vr_in_btn_a, "-1", FCVAR_ARCHIVE, "SteamVR button number of the A / X button. -1 = 7" );
 static CVAR_DEFINE_AUTO( vr_in_btn_b, "-1", FCVAR_ARCHIVE, "SteamVR button number of the B / Y button. -1 = 1" );
 
+// Valve Index controllers only (these do nothing for any other controller)
+static CVAR_DEFINE_AUTO( vr_index_trackpad, "0", FCVAR_ARCHIVE, "Valve Index: 0 = the trackpads do nothing (only the thumbsticks move and turn you). 1 = the left trackpad moves you too when the left thumbstick is not touched" );
+static CVAR_DEFINE_AUTO( vr_index_sprint, "0", FCVAR_ARCHIVE, "Valve Index: what sprints. 0 = a click of the left thumbstick, 1 = pushing the left thumbstick all the way forward, 2 = a click of the left trackpad, 3 = nothing" );
+static CVAR_DEFINE_AUTO( vr_index_sprint_push, "0.98", FCVAR_ARCHIVE, "Valve Index: how far forward the left thumbstick has to be pushed to sprint when vr_index_sprint is 1 (0.5..1)" );
+static CVAR_DEFINE_AUTO( vr_index_grip, "0.4", FCVAR_ARCHIVE, "Valve Index: how far the grip has to be squeezed to count (0.1..1). It lets go a little below that" );
+static CVAR_DEFINE_AUTO( vr_index_a_grip, "0", FCVAR_ARCHIVE, "Valve Index: 1 = the A button (SteamVR calls it the grip button) counts as a grip squeeze, and not as A. For a controller where squeezing the grip only shows up as that button" );
+
 /*
 ===============
 The layout of a controller
@@ -156,6 +163,16 @@ static void VR_ControllerLayout( struct VR_IVRSystem_FnTable *sys, int hand, uin
 		grip = 2;
 	}
 
+	// an Index controller is the same on every PC: trackpad 0, trigger 1, grip squeeze 2, thumbstick 3. Its reported axis types are not
+	// always filled in, and then the trackpad (the first axis that looks like a stick) was taken for the thumbstick: it moved you, and
+	// its click was the sprint
+	if( c->knuckles )
+	{
+		joy = 3;
+		trig = 1;
+		grip = 2;
+	}
+
 	// never "no axis": that would read button 31, which is not a controller button at all
 	if( joy < 0 ) joy = 0;
 	if( trig < 0 ) trig = 1;
@@ -172,9 +189,10 @@ static void VR_ControllerLayout( struct VR_IVRSystem_FnTable *sys, int hand, uin
 	c->pad = pad;
 	c->valid = true;
 
-	gEngfuncs.Con_Printf( "VR input: %s controller '%s' / '%s'%s: stick on axis %d, trigger on axis %d, grip on axis %d%s\n",
+	gEngfuncs.Con_Printf( "VR input: %s controller '%s' / '%s'%s: stick on axis %d, trigger on axis %d, grip on axis %d%s (axis types %d %d %d %d %d)\n",
 		hand ? "right" : "left", c->model, c->render, c->knuckles ? " (Valve Index layout: A = button 2, B = button 1)" : "",
-		c->stick, c->trigger, c->grip, told ? "" : " (it did not say, the layout of its kind is used)" );
+		c->stick, c->trigger, c->grip, told ? "" : " (it did not say, the layout of its kind is used)",
+		c->types[0], c->types[1], c->types[2], c->types[3], c->types[4] );
 }
 
 static float VR_AxisX( const VRControllerState_t *st, int axis )
@@ -240,6 +258,11 @@ void VR_InputInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_grip );
 	gEngfuncs.Cvar_RegisterVariable( &vr_in_btn_a );
 	gEngfuncs.Cvar_RegisterVariable( &vr_in_btn_b );
+	gEngfuncs.Cvar_RegisterVariable( &vr_index_trackpad );
+	gEngfuncs.Cvar_RegisterVariable( &vr_index_sprint );
+	gEngfuncs.Cvar_RegisterVariable( &vr_index_sprint_push );
+	gEngfuncs.Cvar_RegisterVariable( &vr_index_grip );
+	gEngfuncs.Cvar_RegisterVariable( &vr_index_a_grip );
 	gEngfuncs.Cmd_AddCommand( "vr_input_info", VR_InputInfo_f, "print what the controllers say about their buttons and sticks (for a bug report)" );
 }
 
@@ -259,13 +282,31 @@ static void VR_Stick( float x, float y, float *ox, float *oy )
 	*oy = y * len;
 }
 
+// The grip of an Index controller: a squeeze past vr_index_grip (it lets go a little lower, so it does not flicker), the click of the
+// squeeze axis, or the A button when vr_index_a_grip says so. SteamVR calls the A button the "grip" button (button 2), so when the grip
+// is being squeezed that button does not count as A
+static void VR_IndexButtons( const VRControllerState_t *st, const vr_layout_t *c, int hand, qboolean *grip, qboolean *a )
+{
+	static qboolean held[2];
+	float thr = bound( 0.1f, vr_index_grip.value, 1.0f ), sq = VR_AxisX( st, c->grip );
+	qboolean bit2 = ( st->ulButtonPressed & VR_BTN( VR_BTN_GRIP )) != 0;
+	qboolean click = ( st->ulButtonPressed & VR_BTN( 32 + c->grip )) != 0;
+	qboolean squeezed = held[hand] ? ( sq > thr * 0.65f ) : ( sq > thr );
+
+	squeezed = squeezed || click;
+	held[hand] = squeezed;
+
+	*grip = squeezed || ( vr_index_a_grip.value && bit2 );
+	*a = bit2 && !vr_index_a_grip.value && !squeezed && sq < 0.15f;
+}
+
 void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_crouch )
 {
 	struct VR_IVRSystem_FnTable *sys = (struct VR_IVRSystem_FnTable *)VR_GetSystemTable();
 	VRControllerState_t left, right;
 	TrackedDeviceIndex_t li, ri;
 	qboolean haveLeft = false, haveRight = false;
-	int buttons = 0;
+	int buttons = 0, clicks = 0;	// clicks: 1 = left thumbstick clicked, 2 = right
 	float mx = 0, my = 0, tx = 0, ty = 0;
 	static uint64_t last_l, last_r;
 
@@ -351,10 +392,22 @@ void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_
 
 			// (an Index controller: its A button is the legacy grip button, so the grip is only read from its axis)
 			if(( right.ulButtonPressed & VR_BTN( 32 + c->trigger )) || VR_AxisX( &right, c->trigger ) > 0.6f ) buttons |= 1 << VRB_RTRIGGER;
-			if(( !c->knuckles && ( right.ulButtonPressed & VR_BTN( VR_BTN_GRIP ))) || VR_AxisX( &right, c->grip ) > 0.6f ) buttons |= 1 << VRB_RGRIP;
-			if( right.ulButtonPressed & VR_BTN( abit_over >= 0 ? abit_over : ( c->knuckles ? VR_BTN_GRIP : VR_BTN_A ))) buttons |= 1 << VRB_A;
+			if( c->knuckles )
+			{
+				qboolean g, a;
+
+				VR_IndexButtons( &right, c, 1, &g, &a );
+
+				if( g ) buttons |= 1 << VRB_RGRIP;
+				if( a || ( abit_over >= 0 && abit_over != VR_BTN_GRIP && ( right.ulButtonPressed & VR_BTN( abit_over )))) buttons |= 1 << VRB_A;
+			}
+			else
+			{
+				if(( right.ulButtonPressed & VR_BTN( VR_BTN_GRIP )) || VR_AxisX( &right, c->grip ) > 0.6f ) buttons |= 1 << VRB_RGRIP;
+				if( right.ulButtonPressed & VR_BTN( abit_over >= 0 ? abit_over : VR_BTN_A )) buttons |= 1 << VRB_A;
+			}
 			if( right.ulButtonPressed & VR_BTN( bbit )) buttons |= 1 << VRB_B;
-			if( right.ulButtonPressed & VR_BTN( 32 + c->stick )) buttons |= 1 << VRB_RSTICK;
+			if( right.ulButtonPressed & VR_BTN( 32 + c->stick )) buttons |= 1 << VRB_RSTICK, clicks |= 2;
 			VR_AxisXY( &right, c->stick, &x, &y );
 			VR_Stick( x, y, &tx, &ty );
 		}
@@ -368,19 +421,56 @@ void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_
 			c = &vr_layout[0];
 
 			if(( left.ulButtonPressed & VR_BTN( 32 + c->trigger )) || VR_AxisX( &left, c->trigger ) > 0.6f ) buttons |= 1 << VRB_LTRIGGER;
-			if(( !c->knuckles && ( left.ulButtonPressed & VR_BTN( VR_BTN_GRIP ))) || VR_AxisX( &left, c->grip ) > 0.6f ) buttons |= 1 << VRB_LGRIP;
-			if( left.ulButtonPressed & VR_BTN( abit_over >= 0 ? abit_over : ( c->knuckles ? VR_BTN_GRIP : VR_BTN_A ))) buttons |= 1 << VRB_X;
+			if( c->knuckles )
+			{
+				qboolean g, a;
+
+				VR_IndexButtons( &left, c, 0, &g, &a );
+
+				if( g ) buttons |= 1 << VRB_LGRIP;
+				if( a || ( abit_over >= 0 && abit_over != VR_BTN_GRIP && ( left.ulButtonPressed & VR_BTN( abit_over )))) buttons |= 1 << VRB_X;
+			}
+			else
+			{
+				if(( left.ulButtonPressed & VR_BTN( VR_BTN_GRIP )) || VR_AxisX( &left, c->grip ) > 0.6f ) buttons |= 1 << VRB_LGRIP;
+				if( left.ulButtonPressed & VR_BTN( abit_over >= 0 ? abit_over : VR_BTN_A )) buttons |= 1 << VRB_X;
+			}
+
 			if( left.ulButtonPressed & VR_BTN( bbit )) buttons |= 1 << VRB_Y;
-			if( left.ulButtonPressed & VR_BTN( 32 + c->stick )) buttons |= 1 << VRB_LSTICK;
+			if( left.ulButtonPressed & VR_BTN( 32 + c->stick )) clicks |= 1;
 			VR_AxisXY( &left, c->stick, &x, &y );
 			VR_Stick( x, y, &mx, &my );
+
+			if( c->knuckles )
+			{
+				// the left thumbstick walks. The trackpad does nothing unless asked (the thumb rests on it by accident), and what
+				// sprints is chosen: the click of the stick, a full push forward, or the click of the trackpad
+				int mode = bound( 0, (int)vr_index_sprint.value, 3 );
+				qboolean sprint = false;
+
+				if( vr_index_trackpad.value && mx == 0.0f && my == 0.0f && c->pad >= 0 && c->pad != c->stick )
+				{
+					VR_AxisXY( &left, c->pad, &x, &y );
+					VR_Stick( x, y, &mx, &my );
+				}
+
+				if( mode == 0 ) sprint = ( left.ulButtonPressed & VR_BTN( 32 + c->stick )) != 0;
+				else if( mode == 1 ) sprint = my > 0.0f && y >= bound( 0.5f, vr_index_sprint_push.value, 1.0f );
+				else if( mode == 2 ) sprint = ( left.ulButtonPressed & VR_BTN( 32 + ( c->pad >= 0 ? c->pad : 0 ))) != 0;
+
+				if( sprint ) buttons |= 1 << VRB_LSTICK;
+			}
+			else if( left.ulButtonPressed & VR_BTN( 32 + c->stick ))
+			{
+				buttons |= 1 << VRB_LSTICK;
+			}
 		}
 	}
 
 	// both stick clicks together: recenter (and neither of them counts as sprint / reload then)
 	{
 		static qboolean was_both;
-		qboolean both = ( buttons & ( 1 << VRB_LSTICK )) && ( buttons & ( 1 << VRB_RSTICK ));
+		qboolean both = ( clicks == 3 );
 
 		if( both && !was_both )
 			gEngfuncs.Cbuf_AddText( "vr_recenter\n" );
