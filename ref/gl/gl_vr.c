@@ -2049,7 +2049,7 @@ void VR_ViewModelClip( qboolean on )
 			cp = DEG2RAD( rcp );
 			cy = DEG2RAD( rcy );
 			vr_rl_cut_basis = rbasis;
-			vr_rl_cut_pos_ok = rbasis && rpos;
+			vr_rl_cut_pos_ok = rpos;
 		}
 		else vr_rl_cut_basis = false;
 	}
@@ -2282,11 +2282,44 @@ the weapon in the right hand does. With no turn the result is exactly what it al
 axes (Euler angles can not tell a hand that points up or down from a roll).
 ===============
 */
+static qboolean vr_lh_anchor_on;
+static vec3_t vr_lh_anchor;
+static float vr_lh_anchor_ofs[10];
+
+/*
+===============
+VR_SetLeftHandAnchor
+
+While the left hand works the bolt of a rifle it must stay on the bolt: it sits at this point (the controller's place in the pose
+below is replaced by it), turns with the controller, and ofs (the pose of the "slide", vr_rl_adjust slide) puts it right on the handle.
+===============
+*/
+void VR_SetLeftHandAnchor( const vec3_t pos, const float *ofs )
+{
+	if( !pos )
+	{
+		vr_lh_anchor_on = false;
+		return;
+	}
+
+	vr_lh_anchor_on = true;
+	VectorCopy( pos, vr_lh_anchor );
+
+	if( ofs )
+		memcpy( vr_lh_anchor_ofs, ofs, sizeof( vr_lh_anchor_ofs ));
+	else memset( vr_lh_anchor_ofs, 0, sizeof( vr_lh_anchor_ofs ));
+}
+
 qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs, vec3_t axes[3] )
 {
+	const float *at = vr_lh_anchor_on ? vr_lh_anchor : vr.hand[0].pos;
+
 	vec3_t C[3], M[3], q, r;
 	float xy, pitch, yaw, roll;
 	float o[6] = { 0, 0, 0, 0, 0, 0 };
+
+	if( !ofs && vr_lh_anchor_on )
+		ofs = vr_lh_anchor_ofs;
 
 	if( ofs )
 		memcpy( o, ofs, sizeof( o ));
@@ -2323,7 +2356,7 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 
 	VR_TurnFrame( C, M, o[3], o[4], o[5] );
 
-	VectorMA( vr.hand[0].pos, -( vr_lh_grip_x.value + o[0] ), C[0], origin );
+	VectorMA( at, -( vr_lh_grip_x.value + o[0] ), C[0], origin );
 	VectorMA( origin, -( vr_lh_grip_y.value + o[1] ), C[1], origin );
 	VectorMA( origin, -( vr_lh_grip_z.value + o[2] ), C[2], origin );
 
@@ -2335,7 +2368,8 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 		VR_AxesToAngles( M[0], M[1], M[2], angles );
 	else VectorSet( angles, -q[PITCH], q[YAW], q[ROLL] );
 
-	// the hand is stopped by walls and pushed by the other hand (gl_vr_melee.c)
+	// the hand is stopped by walls and pushed by the other hand (gl_vr_melee.c); on a bolt it goes with the weapon, which is pushed itself
+	if( !vr_lh_anchor_on )
 	{
 		vec3_t pb;
 

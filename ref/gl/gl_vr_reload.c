@@ -73,7 +73,7 @@ static const vr_rl_def_t rl_defs[] =
 	// the pump is found by name (vr_vm_dump_tex 2 lists the bones if none of these is it). It only moves for the eye: the pump works by the motion of your hand
 	{ "v_shotgun", -1, 0, -1, 0, "", "pump+^pump+forend+^slide", "^l_", 4.0f, RULE_NONE, false, false, true, false, 5 },
 	// the cylinder swings out (moves to the left) while it is open, if one of these bones is it. The reload works without that
-	{ "v_revolver", -1, 0, -1, 0, "", "cylinder+^cylinder+^cyl_+drum+^drum", "^l_", 0.0f, RULE_NONE, false, false, false, false, 0, 5 },
+	{ "v_revolver", -1, 0, -1, 0, "", "cylinder+^cylinder+^cyl+drum+^drum+rotor+^rotor+^chamber", "^l_", 0.0f, RULE_NONE, false, false, false, false, 0, 5 },
 	{ "v_sledgehammer", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	{ "v_camera", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	// the Famas: like the M16 (charging handle, magazine behind the grip). Its model has not been looked at yet: mag_seq -2 takes the animation
@@ -170,6 +170,9 @@ static CVAR_DEFINE_AUTO( vr_rl_rv_gate_x, "0", FCVAR_ARCHIVE, "revolver: where t
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_y, "2", FCVAR_ARCHIVE, "revolver: where the rounds go in: to the left of the gun" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_z, "0", FCVAR_ARCHIVE, "revolver: where the rounds go in: above the middle of the cylinder" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_radius, "6", FCVAR_ARCHIVE, "revolver: how close the round has to be to the cylinder to go in" );
+static CVAR_DEFINE_AUTO( vr_rl_long_travel, "1.8", FCVAR_ARCHIVE, "how much farther than the model data the bolt / pump of a long gun (rifles, shotgun, M16...) moves, for the eye and for the hand" );
+static CVAR_DEFINE_AUTO( vr_rl_rf_lift, "3", FCVAR_ARCHIVE, "rifle: how far your left hand has to move up to lift the bolt handle, and down to lower it again (units)" );
+static CVAR_DEFINE_AUTO( vr_rl_rf_lift_vis, "1.5", FCVAR_ARCHIVE, "rifle: how far the bolt handle is shown lifted (model units)" );
 static CVAR_DEFINE_AUTO( vr_rl_fb_mag_x, "-4", FCVAR_ARCHIVE, "weapons whose magazine bone is not known (Famas): the magazine well, forward of the weapon's origin" );
 static CVAR_DEFINE_AUTO( vr_rl_fb_mag_y, "0", FCVAR_ARCHIVE, "weapons whose magazine bone is not known: the magazine well, to the left" );
 static CVAR_DEFINE_AUTO( vr_rl_fb_mag_z, "-3", FCVAR_ARCHIVE, "weapons whose magazine bone is not known: the magazine well, above (negative = below)" );
@@ -319,8 +322,14 @@ static struct
 	qboolean	rf_unbolted;	// a shot was fired: the bolt has to be worked before the next one
 	qboolean	rf_reloading;	// a round was put in while the bolt was back
 	qboolean	rf_holding;	// a round is in the left hand
-	float		rf_p0;
+	float		rf_p0, rf_u0, rf_f0, rf_l0;
+	float		rf_f, rf_lift;	// the bolt: how far back (0..1), how far the handle is lifted (0..1)
+	qboolean	rf_unlocked;	// during this grab the handle was lifted: the bolt may move
 	int		rf_shot_seen;
+	vec3_t		rf_anchor;	// where the hand sits while it holds the bolt
+	float		bolt_lift;	// the handle, shown lifted (model units)
+	vec3_t		anchor_pt;	// where the left hand sits on a bolt (also the cut of the arm)
+	qboolean	dumped;		// the bones and animations of the model were printed
 } rl;
 
 static const float rl_zero[6];
@@ -404,7 +413,10 @@ static const char *RL_File( char *out, size_t size )
 
 static float RL_Travel( void )
 {
-	return rl.def ? rl.def->travel * bound( 0.1f, vr_rl_travel_scale.value, 5.0f ) : 0.0f;
+	// the bolts and pumps of long guns (no slide animation to follow) were too short: they move vr_rl_long_travel times as far
+	float k = ( rl.def && rl.def->bolt_seq < 0 ) ? bound( 0.5f, vr_rl_long_travel.value, 5.0f ) : 1.0f;
+
+	return rl.def ? rl.def->travel * k * bound( 0.1f, vr_rl_travel_scale.value, 5.0f ) : 0.0f;
 }
 
 static void RL_RestoreOwnClip( void );
@@ -563,6 +575,8 @@ static void RL_ForgetWeapon( void )
 	rl.rv_open = rl.rv_emptied = rl.rv_holding = false;
 	rl.cyl_off = 0.0f;
 	rl.rf_init = rl.rf_open = rl.rf_grab = rl.rf_holding = false;
+	rl.rf_f = rl.rf_lift = rl.bolt_lift = 0.0f;
+	rl.dumped = false;
 	RL_Pulse( false );
 }
 
@@ -939,11 +953,12 @@ qboolean VR_ReloadBoltOffset( float off[3] )
 		return true;
 	}
 
-	if( rl.bolt_off < 0.001f )
+	if( rl.bolt_off < 0.001f && rl.bolt_lift < 0.001f )
 		return false;
 
 	off[0] = -rl.bolt_off;
-	off[1] = off[2] = 0.0f;
+	off[1] = 0.0f;
+	off[2] = rl.bolt_lift;	// the handle of a bolt-action rifle goes up before the bolt goes back
 	return true;
 }
 
@@ -1003,6 +1018,7 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 
 	rl.left_mode = 0;
 	rl.drop_pass = false;
+	VR_SetLeftHandAnchor( NULL, NULL );
 
 	if( !rl.active || !rl.def )
 		return false;
@@ -1019,7 +1035,36 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 		mode = 2;
 
 	if( !mode )
+	{
+		vec3_t anchor;
+		qboolean on = false;
+
+		// the bolt of a long gun (no slide animation to show): the ordinary left hand, but it sits ON the bolt and goes back with it,
+		// not wherever the controller wanders to
+		if(( rl.state == RL_BOLT || ( tune == 1 && !rl.twohand )) && rl.def->bolt_seq < 0 && rl.def->rule != RULE_NONE && rl.zone_have[RLZ_BOLT] )
+		{
+			VectorCopy( rl.zone[RLZ_BOLT], anchor );
+
+			// a place of the user's choosing does not move with the bolt by itself
+			if( !rl.zone_seen[RLZ_BOLT] )
+				VectorMA( anchor, -rl.bolt_off * rl.gun_scale, rl.gun_fwd, anchor );
+
+			on = true;
+		}
+		else if( rl.def->rifle && ( rl.rf_grab || ( tune == 1 && !rl.twohand )))
+		{
+			VectorCopy( rl.rf_anchor, anchor );
+			on = true;
+		}
+
+		if( !on )
+			return false;
+
+		VectorCopy( anchor, rl.anchor_pt );
+		VR_SetLeftHandAnchor( anchor, rl.ofs[1] );
+		rl.left_mode = 4;
 		return false;
+	}
 
 	memset( d, 0, sizeof( *d ));
 
@@ -1122,7 +1167,7 @@ qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboo
 	if( !rl.left_mode )
 		return false;
 
-	o = rl.ofs[rl.left_mode == 2 ? 1 : 0];
+	o = rl.ofs[( rl.left_mode == 2 || rl.left_mode == 4 ) ? 1 : 0];
 	*cut = o[7];
 	*pitch = o[8];
 	*yaw = o[9];
@@ -1140,6 +1185,12 @@ qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboo
 			VectorCopy( rl.zone[RLZ_BOLT], pos );
 		else VectorCopy( rl.gun_org, pos );
 
+		*has_pos = true;
+	}
+	else if( rl.left_mode == 4 )
+	{
+		// the hand on a bolt: the plane sits where the hand sits
+		VectorCopy( rl.anchor_pt, pos );
 		*has_pos = true;
 	}
 
@@ -1671,18 +1722,20 @@ static void RL_RevolverTick( int buttons, int pressed, const vec3_t lpos, const 
 // ---------------------------------------------------------------------------------------------
 // the bolt-action rifle
 //
-// The bolt is worked with the left hand (not gripping the gun): hold the left trigger at the bolt handle and move the hand along the gun.
-// Every shot has to be followed by the bolt back and forward. Pulling the bolt back throws the round in the chamber out: the empty case
-// after a shot, or a live round (one less in the rifle) when nothing was shot. With the bolt back, it stays there when you let go.
-// That is when the rounds go in: take one from your hip with the left trigger and bring it to the open action. Once you have started
-// putting rounds in, the bolt only goes forward when the rifle is full, or you carry no more.
+// The bolt is worked with the left hand (not gripping the gun): hold the left trigger at the bolt handle and move the hand UP to lift
+// the handle, BACK to pull the bolt, and when it is closed again, FORWARD and DOWN to lock it. Every shot has to be followed by that.
+// Pulling the bolt back throws the round in the chamber out: the empty case after a shot, or a live round (one less in the rifle) when
+// nothing was shot. A bolt pulled all the way back stays there when you let go. That is when the rounds go in: take one from your hip
+// with the left trigger and bring it to the open action. Once you have started putting rounds in, the bolt only goes forward when the
+// rifle is full, or you carry no more.
 // ---------------------------------------------------------------------------------------------
 static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec3_t pouch, int *mask, qboolean *noswing )
 {
 	int clip = RL_TrueClip(), reserve = RL_Reserve(), maxclip = rl.def->rifle;
-	qboolean trigger = ( buttons & ( 1 << RLB_LTRIGGER )) != 0;
-	qboolean can_load = rl.rf_open && clip >= 0 && clip < maxclip && reserve != 0;
-	float pull = Q_max( 1.0f, vr_rl_rf_pull.value ), travel = RL_Travel(), dt = (float)( gp_cl->time - rl.sg_last_time ), f;
+	qboolean trigger = ( buttons & ( 1 << RLB_LTRIGGER )) != 0, ready;
+	qboolean can_load = rl.rf_open && rl.rf_lift > 0.85f && clip >= 0 && clip < maxclip && reserve != 0;
+	float pull = Q_max( 1.0f, vr_rl_rf_pull.value ), lift_dist = Q_max( 0.5f, vr_rl_rf_lift.value ), travel = RL_Travel();
+	float dt = (float)( gp_cl->time - rl.sg_last_time );
 	vec3_t bolt, gate;
 
 	rl.sg_last_time = gp_cl->time;
@@ -1693,9 +1746,10 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 	if( !rl.rf_init )
 	{
 		rl.rf_init = true;
-		rl.rf_open = rl.rf_grab = rl.rf_holding = rl.rf_unbolted = rl.rf_reloading = rl.rf_back_done = false;
+		rl.rf_open = rl.rf_grab = rl.rf_holding = rl.rf_unbolted = rl.rf_reloading = rl.rf_back_done = rl.rf_unlocked = false;
+		rl.rf_f = rl.rf_lift = 0.0f;
 		rl.rf_shot_seen = rl.shot_serial;
-		rl.bolt_off = 0.0f;
+		rl.bolt_off = rl.bolt_lift = 0.0f;
 	}
 
 	// a shot was fired: the bolt has to be worked
@@ -1707,13 +1761,21 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 	}
 
 	// where the bolt handle is: the bolt of the model (its bone), or a place of your choosing
-	if( rl.zone_have[RLZ_BOLT] )
+	if( rl.zone_seen[RLZ_BOLT] )
+	{
 		VectorCopy( rl.zone[RLZ_BOLT], bolt );
+		VectorCopy( bolt, rl.rf_anchor );
+	}
 	else
 	{
 		VectorMA( rl.gun_org, vr_rl_rf_bolt_x.value, rl.gun_fwd, bolt );
 		VectorMA( bolt, vr_rl_rf_bolt_y.value, rl.gun_left, bolt );
 		VectorMA( bolt, vr_rl_rf_bolt_z.value, rl.gun_up, bolt );
+
+		// that place does not move with the bolt by itself
+		VectorMA( bolt, -rl.bolt_off * rl.gun_scale, rl.gun_fwd, rl.rf_anchor );
+		VectorMA( rl.rf_anchor, rl.bolt_lift * rl.gun_scale, rl.gun_up, rl.rf_anchor );
+		VectorCopy( rl.rf_anchor, bolt );
 	}
 
 	// ---- the bolt ----
@@ -1723,29 +1785,63 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 		{
 			rl.rf_grab = true;
 			rl.rf_p0 = DotProduct( lpos, rl.gun_fwd );
-			rl.rf_open_at_grab = rl.rf_open;
+			rl.rf_u0 = DotProduct( lpos, rl.gun_up );
+			rl.rf_f0 = rl.rf_f;
+			rl.rf_l0 = rl.rf_lift;
+			rl.rf_unlocked = rl.rf_lift >= 0.85f;
 			rl.rf_back_done = rl.rf_open;
 		}
 	}
 	else if( !trigger || rl.twohand )
 	{
-		// let go: a bolt that was pulled all the way back stays there, otherwise it goes back to where it was
+		// let go
 		rl.rf_grab = false;
+
+		if( rl.rf_open )
+		{
+			rl.rf_f = rl.rf_lift = 1.0f;	// a bolt that was pulled all the way back stays there
+		}
+		else if( rl.rf_f <= 0.2f )
+		{
+			rl.rf_f = 0.0f;			// forward, but with the handle up it is not locked yet
+			if( rl.rf_lift < 0.15f )
+				rl.rf_lift = 0.0f;
+		}
+		else
+		{
+			rl.rf_f = rl.rf_lift = 0.0f;	// not pulled far enough: it falls shut
+		}
 	}
 
 	if( rl.rf_grab )
 	{
-		float d = rl.rf_p0 - DotProduct( lpos, rl.gun_fwd );	// toward you = back
-		float f0 = rl.rf_open_at_grab ? 1.0f : 0.0f;
+		float dBack = rl.rf_p0 - DotProduct( lpos, rl.gun_fwd );	// toward you = back
+		float dUp = DotProduct( lpos, rl.gun_up ) - rl.rf_u0;
+		float l = bound( rl.rf_f > 0.2f ? 1.0f : 0.0f, rl.rf_l0 + dUp / lift_dist, 1.0f );
+		float fnew = rl.rf_f;
 		qboolean may_close = !( rl.rf_reloading && vr_rl_rf_force.value && clip < maxclip && reserve != 0 );
 
-		f = bound( 0.0f, f0 + d / pull, 1.0f );
+		// the bolt can only move once the handle is up, and the travel counts from there
+		if( !rl.rf_unlocked && l >= 0.85f )
+		{
+			rl.rf_unlocked = true;
+			rl.rf_p0 = DotProduct( lpos, rl.gun_fwd );
+			rl.rf_f0 = rl.rf_f;
+			dBack = 0.0f;
+		}
+		else if( rl.rf_unlocked && l < 0.5f && rl.rf_f <= 0.2f )
+		{
+			rl.rf_unlocked = false;
+		}
+
+		if( rl.rf_unlocked )
+			fnew = bound( 0.0f, rl.rf_f0 + dBack / pull, 1.0f );
 
 		// started to put rounds in: it stays open until it is full
-		if( !may_close && f < 0.5f )
-			f = 0.5f;
+		if( !may_close && fnew < 0.5f )
+			fnew = 0.5f;
 
-		if( !rl.rf_back_done && f >= 0.85f )
+		if( !rl.rf_back_done && fnew >= 0.85f )
 		{
 			rl.rf_back_done = true;
 			rl.rf_open = true;
@@ -1765,7 +1861,7 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 					gEngfuncs.Con_Printf( "VR reload: the bolt threw a round out (%d -> %d)\n", clip, clip - 1 );
 			}
 		}
-		else if( rl.rf_back_done && f <= 0.2f && may_close )
+		else if( rl.rf_back_done && fnew <= 0.2f && may_close )
 		{
 			rl.rf_back_done = false;
 			rl.rf_open = false;
@@ -1774,17 +1870,21 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 			RL_Haptic( 1600.0f );
 
 			if( vr_rl_debug.value )
-				gEngfuncs.Con_Printf( "VR reload: the bolt is closed (%d rounds)\n", clip );
+				gEngfuncs.Con_Printf( "VR reload: the bolt is forward (%d rounds), push the handle down\n", clip );
 		}
 
-		rl.bolt_off += ( f * travel - rl.bolt_off ) * Q_min( 1.0f, dt * 40.0f );
-	}
-	else
-	{
-		float rest = rl.rf_open ? travel : 0.0f;
+		if( !rl.rf_open && fnew <= 0.2f && l < 0.15f && rl.rf_lift >= 0.15f )
+			RL_Haptic( 1200.0f );	// locked
 
-		rl.bolt_off += ( rest - rl.bolt_off ) * Q_min( 1.0f, dt * 25.0f );
+		rl.rf_f = fnew;
+		rl.rf_lift = l;
 	}
+
+	// for the eye
+	rl.bolt_off += ( rl.rf_f * travel - rl.bolt_off ) * Q_min( 1.0f, dt * 40.0f );
+	rl.bolt_lift += ( rl.rf_lift * Q_max( 0.0f, vr_rl_rf_lift_vis.value ) - rl.bolt_lift ) * Q_min( 1.0f, dt * 40.0f );
+
+	ready = !rl.rf_open && !rl.rf_unbolted && rl.rf_lift < 0.15f;
 
 	// ---- the rounds ----
 	VectorMA( bolt, vr_rl_rf_gate_x.value, rl.gun_fwd, gate );
@@ -1820,7 +1920,7 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 	// ---- what the game must not see ----
 	*mask |= 1 << RLB_B;
 
-	if( rl.rf_unbolted || rl.rf_open )
+	if( !ready )
 		*mask |= 1 << RLB_RTRIGGER;
 
 	if( rl.rf_grab || rl.rf_holding )
@@ -1830,15 +1930,93 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 	}
 
 	// it must not reload on its own when it runs empty
-	RL_SetHold( rl.rf_unbolted || rl.rf_open || clip == 0 );
+	RL_SetHold( !ready || clip == 0 );
 
 	if( vr_rl_debug.value && gp_cl->time > rl.dbg_next )
 	{
 		rl.dbg_next = gp_cl->time + 0.5;
-		gEngfuncs.Con_Printf( "VR rifle: clip %d, carried %d | %s%s%s | bolt %.1f | hand to bolt %.1f, to open action %.1f, to pouch %.1f\n", clip, reserve,
-			rl.rf_unbolted ? "needs the bolt" : ( rl.rf_open ? "bolt back" : "ready" ), rl.rf_grab ? ", holding the bolt" : "",
-			rl.rf_holding ? ", holding a round" : "", rl.bolt_off, RL_Dist( lpos, bolt ), RL_Dist( lpos, gate ), RL_Dist( lpos, pouch ));
+		gEngfuncs.Con_Printf( "VR rifle: clip %d, carried %d | %s%s%s | bolt %.2f lift %.2f | hand to bolt %.1f, to open action %.1f, to pouch %.1f\n", clip, reserve,
+			rl.rf_unbolted ? "needs the bolt" : ( rl.rf_open ? "bolt back" : ( ready ? "ready" : "handle up" )), rl.rf_grab ? ", holding the bolt" : "",
+			rl.rf_holding ? ", holding a round" : "", rl.rf_f, rl.rf_lift, RL_Dist( lpos, bolt ), RL_Dist( lpos, gate ), RL_Dist( lpos, pouch ));
 	}
+}
+
+// once per weapon whose bones were only guessed: the renderer prints its bones and animations (what the reload needs to know)
+qboolean VR_ReloadWantsModelDump( void )
+{
+	if( !rl.active || !rl.def || rl.dumped )
+		return false;
+
+	if( !( rl.def->fallback || rl.def->shells || rl.def->cyl || rl.def->rifle ))
+		return false;
+
+	rl.dumped = true;
+	return true;
+}
+
+/*
+vr_rl_fb_learn <mag|bolt|gate>: with the weapon in your right hand and the LEFT controller held where the part is (the magazine well, the
+charging handle / bolt handle, the place where the rounds go in), this takes the place and keeps it. For a weapon whose model
+has not been looked at yet. (Put it on a key of the keyboard: bind F5 "vr_rl_fb_learn bolt")
+*/
+static void RL_SetXYZ( const char *prefix, float x, float y, float z )
+{
+	char name[64];
+	const char axis[3] = { 'x', 'y', 'z' };
+	const float v[3] = { x, y, z };
+	int i;
+
+	for( i = 0; i < 3; i++ )
+	{
+		Q_snprintf( name, sizeof( name ), "%s%c", prefix, axis[i] );
+		gEngfuncs.Cvar_SetValue( name, v[i] );
+	}
+}
+
+static void RL_FbLearn_f( void )
+{
+	const char *what = gEngfuncs.Cmd_Argc() > 1 ? gEngfuncs.Cmd_Argv( 1 ) : "";
+	vec3_t d, base;
+	float x, y, z;
+
+	if( !rl.active || !rl.def )
+	{
+		gEngfuncs.Con_Printf( "vr_rl_fb_learn: hold the weapon (and have the reload on) first\n" );
+		return;
+	}
+
+	if( !Q_stricmp( what, "mag" ) )
+		VectorCopy( rl.gun_org, base );
+	else if( !Q_stricmp( what, "bolt" ))
+		VectorCopy( rl.gun_org, base );
+	else if( !Q_stricmp( what, "gate" ))
+	{
+		if( rl.def->cyl || rl.def->rifle )
+			VectorCopy( rl.zone_have[RLZ_BOLT] ? rl.zone[RLZ_BOLT] : rl.gun_org, base );
+		else
+		{
+			gEngfuncs.Con_Printf( "vr_rl_fb_learn gate: for the revolver and the rifle (the shotgun's gate: vr_rl_sg_gate_*)\n" );
+			return;
+		}
+	}
+	else
+	{
+		gEngfuncs.Con_Printf( "usage: vr_rl_fb_learn <mag|bolt|gate>, with the left controller held at that place\n" );
+		return;
+	}
+
+	VectorSubtract( rl.lhand, base, d );
+	x = DotProduct( d, rl.gun_fwd );
+	y = DotProduct( d, rl.gun_left );
+	z = DotProduct( d, rl.gun_up );
+
+	if( !Q_stricmp( what, "mag" ))
+		RL_SetXYZ( "vr_rl_fb_mag_", x, y, z );
+	else if( !Q_stricmp( what, "bolt" ))
+		RL_SetXYZ( rl.def->rifle ? "vr_rl_rf_bolt_" : "vr_rl_fb_bolt_", x, y, z );
+	else RL_SetXYZ( rl.def->rifle ? "vr_rl_rf_gate_" : "vr_rl_rv_gate_", x, y, z );
+
+	gEngfuncs.Con_Printf( "vr_rl_fb_learn %s: %.1f forward, %.1f left, %.1f up\n", what, x, y, z );
 }
 
 // the shell in the left hand: where, and what it is
@@ -1955,6 +2133,7 @@ void VR_ReloadTick( void )
 		rl.rv_holding = false;
 		rl.cyl_off = 0.0f;
 		rl.rf_grab = rl.rf_holding = false;
+		rl.bolt_lift = 0.0f;
 		RL_SetHold( false );
 
 		if( rl.mute_sent )
@@ -2476,6 +2655,9 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_y );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_z );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_radius );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_long_travel );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rf_lift );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rf_lift_vis );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_fb_mag_x );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_fb_mag_y );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_fb_mag_z );
@@ -2524,6 +2706,7 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_cut_pitch );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_cut_yaw );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_adjust", RL_Adjust_f, "vr_rl_adjust <mag|slide|gun|off>: move the left hand that holds the magazine, the left hand on the slide, or the right hand while reloading (then vr_rl_x/y/z/pitch/yaw/roll/scale/cut, then vr_rl_save)" );
+	gEngfuncs.Cmd_AddCommand( "vr_rl_fb_learn", RL_FbLearn_f, "vr_rl_fb_learn <mag|bolt|gate>: take the place of the magazine well / bolt handle / where the rounds go in from the left controller, for a weapon whose model is not known yet" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_save", RL_Save_f, "save the reload hand positions (vr_rl_tune) for the weapon you hold" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_sound", RL_Sound_f, "vr_rl_sound <eject|maggrab|magin|boltback|boltfwd> <sound path>: sound for a phase of the reload (saved with vr_rl_save)" );
 	gEngfuncs.Cmd_AddCommand( "vr_rl_set", RL_Set_f, "(used by the saved file) vr_rl_set <slot> x y z pitch yaw roll" );

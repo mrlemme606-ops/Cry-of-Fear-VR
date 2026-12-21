@@ -2174,6 +2174,28 @@ static void R_VRAdjustBones( void )
 		VR_HbFitFinish();
 	VR_ReloadZoneFlush();
 
+	// a weapon whose bones and animations the reload only guesses: print them once, so the real ones can be put in
+	if( VR_ReloadWantsModelDump( ))
+	{
+		const mstudiobone_t *db = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+		const mstudioseqdesc_t *ds = (const mstudioseqdesc_t *)((byte *)m_pStudioHeader + m_pStudioHeader->seqindex);
+		int nb = m_pStudioHeader->numbones, i;
+
+		gEngfuncs.Con_Printf( "VR reload: %s has %d bones and %d animations (send this to be made exact):\n", RI.currentmodel->name, nb, m_pStudioHeader->numseq );
+
+		for( i = 0; i < nb; i++ )
+		{
+			int z = VR_ReloadBoneZone( db[i].name );
+
+			gEngfuncs.Con_Printf( "  bone %d '%s' (parent %d)%s%s\n", i, db[i].name, db[i].parent,
+				z == 1 ? "  <- taken for the magazine" : ( z == 2 ? "  <- taken for the bolt / pump / cylinder" : "" ),
+				VR_ReloadIsBoltBone( db[i].name ) ? "  <- moves as the bolt" : "" );
+		}
+
+		for( i = 0; i < m_pStudioHeader->numseq; i++ )
+			gEngfuncs.Con_Printf( "  animation %d '%s' (%d frames)\n", i, ds[i].label, ds[i].numframes );
+	}
+
 	if( !VR_ReloadBoltOffset( off ))
 		return;
 
