@@ -2285,6 +2285,8 @@ axes (Euler angles can not tell a hand that points up or down from a roll).
 static qboolean vr_lh_anchor_on;
 static vec3_t vr_lh_anchor;
 static float vr_lh_anchor_ofs[10];
+static qboolean vr_lh_frame_on;
+static vec3_t vr_lh_frame[3];
 
 /*
 ===============
@@ -2294,16 +2296,27 @@ While the left hand works the bolt of a rifle it must stay on the bolt: it sits 
 below is replaced by it), turns with the controller, and ofs (the pose of the "slide", vr_rl_adjust slide) puts it right on the handle.
 ===============
 */
-void VR_SetLeftHandAnchor( const vec3_t pos, const float *ofs )
+void VR_SetLeftHandAnchor( const vec3_t pos, const float *ofs, const vec3_t frame[3] )
 {
 	if( !pos )
 	{
 		vr_lh_anchor_on = false;
+		vr_lh_frame_on = false;
 		return;
 	}
 
 	vr_lh_anchor_on = true;
 	VectorCopy( pos, vr_lh_anchor );
+
+	// with a frame (forward, left, up) the hand turns with that (the weapon), not with the wrist: on a bolt it goes with the bolt
+	vr_lh_frame_on = frame != NULL;
+
+	if( frame )
+	{
+		VectorCopy( frame[0], vr_lh_frame[0] );
+		VectorCopy( frame[1], vr_lh_frame[1] );
+		VectorCopy( frame[2], vr_lh_frame[2] );
+	}
 
 	if( ofs )
 		memcpy( vr_lh_anchor_ofs, ofs, sizeof( vr_lh_anchor_ofs ));
@@ -2313,6 +2326,9 @@ void VR_SetLeftHandAnchor( const vec3_t pos, const float *ofs )
 qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs, vec3_t axes[3] )
 {
 	const float *at = vr_lh_anchor_on ? vr_lh_anchor : vr.hand[0].pos;
+	const float *hf = vr_lh_frame_on ? vr_lh_frame[0] : vr.hand[0].fwd;
+	const float *hl = vr_lh_frame_on ? vr_lh_frame[1] : vr.hand[0].left;
+	const float *hu = vr_lh_frame_on ? vr_lh_frame[2] : vr.hand[0].up;
 
 	vec3_t C[3], M[3], q, r;
 	float xy, pitch, yaw, roll;
@@ -2336,10 +2352,10 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 			return false;
 	}
 
-	xy = sqrt( vr.hand[0].fwd[0] * vr.hand[0].fwd[0] + vr.hand[0].fwd[1] * vr.hand[0].fwd[1] );
-	pitch = RAD2DEG( atan2( -vr.hand[0].fwd[2], xy ));
-	yaw = RAD2DEG( atan2( vr.hand[0].fwd[1], vr.hand[0].fwd[0] ));
-	roll = RAD2DEG( atan2( vr.hand[0].left[2], vr.hand[0].up[2] ));
+	xy = sqrt( hf[0] * hf[0] + hf[1] * hf[1] );
+	pitch = RAD2DEG( atan2( -hf[2], xy ));
+	yaw = RAD2DEG( atan2( hf[1], hf[0] ));
+	roll = RAD2DEG( atan2( hl[2], hu[2] ));
 
 	if( vr_lh_flip_roll.value )
 		roll = -roll;
@@ -2350,9 +2366,9 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 	VectorNegate( r, M[1] );
 
 	// the controller's frame, which the pose turns the hand around
-	VectorCopy( vr.hand[0].fwd, C[0] );
-	VectorCopy( vr.hand[0].left, C[1] );
-	VectorCopy( vr.hand[0].up, C[2] );
+	VectorCopy( hf, C[0] );
+	VectorCopy( hl, C[1] );
+	VectorCopy( hu, C[2] );
 
 	VR_TurnFrame( C, M, o[3], o[4], o[5] );
 

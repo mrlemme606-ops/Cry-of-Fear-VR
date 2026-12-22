@@ -420,7 +420,16 @@ void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_
 			VR_ControllerLayout( sys, 0, li );
 			c = &vr_layout[0];
 
-			if(( left.ulButtonPressed & VR_BTN( 32 + c->trigger )) || VR_AxisX( &left, c->trigger ) > 0.6f ) buttons |= 1 << VRB_LTRIGGER;
+			{
+				// the left trigger takes hold at a lighter pull than the right one shoots at, and lets go lower: grabbing a pump, a bolt or a
+				// round should not need a hard squeeze (the click of the trigger button alone is a hard pull)
+				static qboolean lt_held;
+				float lt = VR_AxisX( &left, c->trigger );
+
+				lt_held = ( lt > ( lt_held ? 0.25f : 0.45f ));
+
+				if(( left.ulButtonPressed & VR_BTN( 32 + c->trigger )) || lt_held ) buttons |= 1 << VRB_LTRIGGER;
+			}
 			if( c->knuckles )
 			{
 				qboolean g, a;

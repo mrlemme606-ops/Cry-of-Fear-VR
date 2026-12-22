@@ -2160,7 +2160,7 @@ shifted after they were set up, together with everything attached to them.
 static void R_VRAdjustBones( void )
 {
 	mstudiobone_t *pbones;
-	float off[3], woff[3];
+	float off[3], woff[3], rot = 0.0f;
 	int bolt = -1;
 
 	if( !r_vr_viewmodel || RI.currententity != tr.viewent )
@@ -2196,7 +2196,7 @@ static void R_VRAdjustBones( void )
 			gEngfuncs.Con_Printf( "  animation %d '%s' (%d frames)\n", i, ds[i].label, ds[i].numframes );
 	}
 
-	if( !VR_ReloadBoltOffset( off ))
+	if( !VR_ReloadBoltOffset( off, &rot ))
 		return;
 
 	pbones = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
@@ -2225,10 +2225,38 @@ static void R_VRAdjustBones( void )
 	// model axes -> world, including the weapon scale
 	Matrix3x4_VectorRotate( g_studio.rotationmatrix, off, woff );
 
+	// the bolt of a bolt-action rifle turns around its own axis (the barrel's) before it is pulled back: R turns by rot degrees around the
+	// model's X axis, through the origin of the bolt bone
+	float R[3][3] = {{ 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }};
+	vec3_t pivot = { 0, 0, 0 };
+
+	if( rot != 0.0f && bolt >= 0 )
+	{
+		vec3_t ax = { g_studio.rotationmatrix[0][0], g_studio.rotationmatrix[1][0], g_studio.rotationmatrix[2][0] };
+		float len = sqrt( DotProduct( ax, ax )), a = DEG2RAD( -rot ), c, sn, t;
+
+		if( len > 0.0001f )
+		{
+			VectorScale( ax, 1.0f / len, ax );
+			c = cos( a );
+			sn = sin( a );
+			t = 1.0f - c;
+
+			R[0][0] = t * ax[0] * ax[0] + c;		R[0][1] = t * ax[0] * ax[1] - sn * ax[2];	R[0][2] = t * ax[0] * ax[2] + sn * ax[1];
+			R[1][0] = t * ax[0] * ax[1] + sn * ax[2];	R[1][1] = t * ax[1] * ax[1] + c;		R[1][2] = t * ax[1] * ax[2] - sn * ax[0];
+			R[2][0] = t * ax[0] * ax[2] - sn * ax[1];	R[2][1] = t * ax[1] * ax[2] + sn * ax[0];	R[2][2] = t * ax[2] * ax[2] + c;
+
+			for( int k = 0; k < 3; k++ )
+				pivot[k] = g_studio.bonestransform[bolt][k][3];
+		}
+		else rot = 0.0f;
+	}
+
 	for( int b = 0; b < m_pStudioHeader->numbones; b++ )
 	{
 		int p = b;
-		qboolean under = VR_ReloadBoltFollows( pbones[b].name );
+		qboolean follows = VR_ReloadBoltFollows( pbones[b].name );
+		qboolean under = VR_ReloadIsBoltBone( pbones[b].name );
 
 		while( p >= 0 && bolt >= 0 && !under )
 		{
@@ -2241,8 +2269,36 @@ static void R_VRAdjustBones( void )
 			p = pbones[p].parent;
 		}
 
-		if( !under )
+		if( !under && !follows )
 			continue;
+
+		// the bones of the bolt are turned first, then everything that moves is moved
+		if( under && rot != 0.0f )
+		{
+			for( int m = 0; m < 2; m++ )
+			{
+				float (*bt)[4] = m ? g_studio.lighttransform[b] : g_studio.bonestransform[b];
+				float na[3][3], nt[3], d[3];
+
+				for( int r = 0; r < 3; r++ )
+					for( int cc = 0; cc < 3; cc++ )
+						na[r][cc] = R[r][0] * bt[0][cc] + R[r][1] * bt[1][cc] + R[r][2] * bt[2][cc];
+
+				for( int k = 0; k < 3; k++ )
+					d[k] = bt[k][3] - pivot[k];
+
+				for( int r = 0; r < 3; r++ )
+					nt[r] = R[r][0] * d[0] + R[r][1] * d[1] + R[r][2] * d[2] + pivot[r];
+
+				for( int r = 0; r < 3; r++ )
+				{
+					bt[r][0] = na[r][0];
+					bt[r][1] = na[r][1];
+					bt[r][2] = na[r][2];
+					bt[r][3] = nt[r];
+				}
+			}
+		}
 
 		for( int k = 0; k < 3; k++ )
 		{
