@@ -4496,24 +4496,18 @@ at the left controller. The right arm and the weapon itself are not drawn, see v
 */
 /*
 ===============
-R_VRDrawHeldShell
+R_VRDrawModelAt
 
-The shell in the left hand while a shotgun is loaded by hand (gl_vr_reload.c).
+A studio model at a place of its own (not the world, not a viewmodel): the shell in the left hand, the weapons in the holsters.
 ===============
 */
-static void R_VRDrawHeldShell( void )
+static void R_VRDrawModelAt( const char *name, const vec3_t origin, const vec3_t angles, float scale )
 {
-	vec3_t origin, angles;
-	char name[64];
-	float scale = 1.0f;
 	cl_entity_t *saved_ent = RI.currententity;
 	model_t *saved_model = RI.currentmodel;
 	float saved_blend = tr.blend;
 	studiohdr_t *hdr;
 	model_t *mod;
-
-	if( !VR_ReloadShellDraw( origin, angles, &scale, name, sizeof( name )))
-		return;
 
 	mod = gEngfuncs.Mod_ForName( name, false, true );
 
@@ -4540,7 +4534,7 @@ static void R_VRDrawHeldShell( void )
 	RI.currententity = &vr_shell_ent;
 	RI.currentmodel = mod;
 	tr.blend = 1.0f;
-	r_vr_shell_scale = scale;
+	r_vr_shell_scale = scale > 0.0f ? scale : 1.0f;
 
 	g_studio.interpolate = false;
 	R_StudioSetupTimings();
@@ -4553,6 +4547,32 @@ static void R_VRDrawHeldShell( void )
 	RI.currententity = saved_ent;
 	RI.currentmodel = saved_model;
 	tr.blend = saved_blend;
+}
+
+// The shell in the left hand while a shotgun is loaded by hand (gl_vr_reload.c)
+static void R_VRDrawHeldShell( void )
+{
+	vec3_t origin, angles;
+	char name[64];
+	float scale = 1.0f;
+
+	if( VR_ReloadShellDraw( origin, angles, &scale, name, sizeof( name )))
+		R_VRDrawModelAt( name, origin, angles, scale );
+}
+
+// The weapons in the holsters on your body (gl_vr_holster.c)
+static void R_VRDrawHolsters( void )
+{
+	vec3_t origin, angles;
+	char name[96];
+	float scale = 1.0f;
+	int i;
+
+	for( i = 0; i < 3; i++ )
+	{
+		if( VR_HolsterDraw( i, origin, angles, &scale, name, sizeof( name )))
+			R_VRDrawModelAt( name, origin, angles, scale );
+	}
 }
 
 static void R_VRDrawLeftHand( qboolean drop )
@@ -5045,15 +5065,18 @@ void R_DrawViewModel( void )
 	pglDepthRange( gldepthmin, gldepthmin + VIEWMODEL_DEPTH_RANGE * ( gldepthmax - gldepthmin ));
 	RI.currentmodel = RI.currententity->model;
 
-	switch( RI.currententity->model->type )
+	if( !VR_HolsterHidesWeapon( ))
 	{
-	case mod_alias:
-		R_DrawAliasModel( RI.currententity );
-		break;
-	case mod_studio:
-		R_StudioSetupTimings();
-		R_StudioDrawModelInternal( RI.currententity, STUDIO_RENDER );
-		break;
+		switch( RI.currententity->model->type )
+		{
+		case mod_alias:
+			R_DrawAliasModel( RI.currententity );
+			break;
+		case mod_studio:
+			R_StudioSetupTimings();
+			R_StudioDrawModelInternal( RI.currententity, STUDIO_RENDER );
+			break;
+		}
 	}
 
 	if( vr_hand )
@@ -5061,6 +5084,7 @@ void R_DrawViewModel( void )
 		R_VRDrawLeftHand( false );
 		R_VRDrawLeftHand( true );
 		R_VRDrawHeldShell();
+		R_VRDrawHolsters();
 		VR_DrawArmCap();
 		g_studio.interpolate = true;
 

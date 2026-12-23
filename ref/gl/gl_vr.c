@@ -636,6 +636,7 @@ void VR_InitCvars( void )
 	VR_CofInitCvars();
 	VR_InputInitCvars();
 	VR_ReloadInitCvars();
+	VR_HolsterInitCvars();
 	VR_MeleeInitCvars();
 	VR_UIInitCvars();
 	gEngfuncs.Cmd_AddCommand( "vr_vm_center", VR_Center_f, "put the middle of the weapon in your hand. vr_vm_center <size> also sizes it (size = length in units)" );
@@ -3577,6 +3578,21 @@ static void VR_PublishDual( const ref_viewpass_t *game )
 
 	gEngfuncs.Cvar_SetValue( "vr_in_dual", dual ? 1.0f : 0.0f );
 
+	// where the left hand points: the left weapon of a dual wield shoots there, and the left grip uses what is there
+	gEngfuncs.Cvar_SetValue( "vr_in_lhand_valid", vr.hand[0].valid ? 1.0f : 0.0f );
+
+	if( vr.hand[0].valid )
+	{
+		vec3_t eye, target;
+		float p, y;
+
+		VectorCopy( game->vieworigin, eye );
+		VR_TraceRay( vr.hand[0].pos, vr.hand[0].fwd, 8192.0f, eye, target );
+		VR_AimAngles( eye, target, game->viewangles[YAW], &p, &y );
+		gEngfuncs.Cvar_SetValue( "vr_in_lhand_pitch", p );
+		gEngfuncs.Cvar_SetValue( "vr_in_lhand_yaw", y );
+	}
+
 	if( dual )
 	{
 		vec3_t eye, target;
@@ -3587,12 +3603,6 @@ static void VR_PublishDual( const ref_viewpass_t *game )
 
 		if( vr.hand[0].valid )
 		{
-			VectorCopy( game->vieworigin, eye );
-			VR_TraceRay( vr.hand[0].pos, vr.hand[0].fwd, 8192.0f, eye, target );
-			VR_AimAngles( eye, target, game->viewangles[YAW], &p, &y );
-			gEngfuncs.Cvar_SetValue( "vr_in_lhand_pitch", p );
-			gEngfuncs.Cvar_SetValue( "vr_in_lhand_yaw", y );
-
 			// about where the left weapon's muzzle is (the engine makes its muzzle flash there)
 			gEngfuncs.Cvar_SetValue( "vr_in_lmuz_x", vr.hand[0].pos[0] + vr.hand[0].fwd[0] * 12.0f );
 			gEngfuncs.Cvar_SetValue( "vr_in_lmuz_y", vr.hand[0].pos[1] + vr.hand[0].fwd[1] * 12.0f );
@@ -4388,6 +4398,7 @@ crouch_done:
 	VR_UpdateHands( game );
 	VR_PublishAim( game );
 	VR_ReloadTick();
+	VR_HolsterTick();
 	VR_HideCrosshair();
 	VR_UpdateHandLight( game );
 	VR_PublishUI();

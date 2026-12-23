@@ -208,6 +208,10 @@ void VR_CenterAccum( const float *p );
 void VR_CenterFinish( void );
 const float *VR_ReloadRightOffsets( void );
 qboolean VR_ReloadLeftDraw( vr_rl_left_t *d );
+void VR_HolsterInitCvars( void );
+void VR_HolsterTick( void );
+qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// the weapon in holster idx, if one is to be drawn
+qboolean VR_HolsterHidesWeapon( void );	// the weapon in the hand is put away (the game would not do it): not drawn
 qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// a shell in the left hand (shotgun)
 qboolean VR_ReloadBoltFollows( const char *bonename );
 qboolean VR_ReloadWantsModelDump( void );	// once per weapon whose bones are guessed: the renderer prints its bones and animations	// this bone (the left arm) moves with the pump

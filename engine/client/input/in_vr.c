@@ -120,6 +120,11 @@ static CVAR_DEFINE_AUTO( vr_in_duck_drop, "0", 0, "(internal) how many units the
 static CVAR_DEFINE_AUTO( vr_in_hit_ok, "0", 0, "(internal) the hand ray hits the world" );
 static CVAR_DEFINE_AUTO( vr_bullet_holes, "0", FCVAR_ARCHIVE, "1 = a bullet hole appears where the hand ray hits when you fire a gun (to see where you aim)" );
 static CVAR_DEFINE_AUTO( vr_in_mask, "0", 0, "(internal) buttons the reload system keeps away from the game" );
+static CVAR_DEFINE_AUTO( vr_in_mask2, "0", 0, "(internal) buttons the holster system keeps away from the game" );
+static CVAR_DEFINE_AUTO( vr_in_wname, "", 0, "(internal) class name of the weapon the player holds (empty = none)" );
+static CVAR_DEFINE_AUTO( vr_in_lhand_valid, "0", 0, "(internal) the left hand is tracked, and where it points is published" );
+static CVAR_DEFINE_AUTO( vr_left_use, "1", FCVAR_ARCHIVE, "1 = the left grip uses things (doors, items) like the right one, when it is not busy holding a weapon or a holster" );
+static CVAR_DEFINE_AUTO( vr_lgrip_migrated, "0", FCVAR_ARCHIVE, "(internal) the left grip key was changed from the flashlight to use once" );
 static CVAR_DEFINE_AUTO( vr_in_noswing, "0", 0, "(internal) no melee swings right now (reloading)" );
 static CVAR_DEFINE_AUTO( vr_in_reload, "0", 0, "(internal) the reload system finished a manual reload: press the reload key" );
 
@@ -228,6 +233,7 @@ static double vr_lmelee_next, vr_lswing_until;
 static float vr_lswing_yaw, vr_lswing_pitch;
 static int vr_lswing_frames;	// the hand has to slow down before the next swing counts
 static double vr_whip_until;
+static double vr_use_left_until;	// the left grip used something: aim it with the left hand until this time
 static double vr_use_until;	// the use key was pressed: aim it until this time
 static double vr_lock_until;	// the body does not turn by itself until this time (melee)
 static float vr_lock_yaw;
@@ -576,6 +582,8 @@ The reload of a weapon takes as long as its reload animation because the weapon 
 #define CBP_NEXT_ATTACK	776
 
 // the weapon in the player's hand (and the player), or NULL. Only the weapons of a game that runs in this process
+static char vr_active_class[64];	// class name of the weapon found by IN_VRActiveWeapon
+
 static byte *IN_VRActiveWeapon( byte **player_out )
 {
 	byte *player;
@@ -610,6 +618,7 @@ static byte *IN_VRActiveWeapon( byte **player_out )
 		if( player_out )
 			*player_out = player;
 
+		Q_strncpy( vr_active_class, SV_GetString( e->v.classname ), sizeof( vr_active_class ));
 		return w;
 	}
 
@@ -663,6 +672,70 @@ static void IN_VRForceIdleAnim( int clip )
 		Con_Printf( "VR reload: the viewmodel was switched to '%s'\n", sd[best].label );
 }
 
+
+// the inventory slot (1..6) of the game's player that holds an item whose name contains this one (-1 = none)
+static int IN_VRInvSlot( const byte *player, const char *name )
+{
+	int k;
+
+	for( k = 1; k <= 6; k++ )
+	{
+		int off = *(const int *)( player + 4 * ( 2175 + k ));
+
+		if( off && Q_stristr( SV_GetString( off ), name ))
+			return k;
+	}
+
+	return -1;
+}
+
+static void IN_VRInvDump_f( void )
+{
+	byte *player;
+	int k;
+
+	if( sv.state != ss_active || !svgame.edicts || !( player = (byte *)svgame.edicts[1].pvPrivateData ))
+	{
+		Con_Printf( "vr_invdump: not in a game\n" );
+		return;
+	}
+
+	for( k = 1; k <= 6; k++ )
+	{
+		int off = *(const int *)( player + 4 * ( 2175 + k ));
+
+		Con_Printf( "inventory slot %d: %s\n", k, off ? SV_GetString( off ) : "(empty)" );
+	}
+}
+
+// vr_dualwield <weapon> <weapon>: the game's own dual wield (inventorydualwield <slot> <slot>, slots of the inventory), asked by weapon name:
+// the right hand's weapon first. The holster system uses this when a weapon is gripped in each hand
+static void IN_VRDualWield_f( void )
+{
+	byte *player;
+	int a, b;
+
+	if( Cmd_Argc() < 3 )
+	{
+		Con_Printf( "usage: vr_dualwield <right weapon> <left weapon> (names as in vr_invdump, e.g. glock)\n" );
+		return;
+	}
+
+	if( sv.state != ss_active || !svgame.edicts || !( player = (byte *)svgame.edicts[1].pvPrivateData ))
+		return;
+
+	a = IN_VRInvSlot( player, Cmd_Argv( 1 ));
+	b = IN_VRInvSlot( player, Cmd_Argv( 2 ));
+
+	if( a < 0 || b < 0 || a == b )
+	{
+		Con_Printf( "vr_dualwield: '%s' (inventory slot %d) and '%s' (%d): both have to be in the inventory, in two slots (vr_invdump)\n", Cmd_Argv( 1 ), a, Cmd_Argv( 2 ), b );
+		return;
+	}
+
+	Cbuf_AddText( va( "inventorydualwield %d %d\n", a, b ));
+}
+
 static void IN_VRWeaponTick( void )
 {
 	static double finish_since, idle_since;
@@ -671,10 +744,22 @@ static void IN_VRWeaponTick( void )
 	byte *player = NULL, *w;
 	int clip = -1;
 
+	w = vr_cur_weapon >= 0 ? IN_VRActiveWeapon( &player ) : NULL;
+
+	// which weapon is in hand (the holster system needs to know; empty hands are an empty name)
+	{
+		static char shown[64] = "?";
+		const char *cn = w ? vr_active_class : "";
+
+		if( Q_strcmp( cn, shown ))
+		{
+			Q_strncpy( shown, cn, sizeof( shown ));
+			Cvar_DirectSet( &vr_in_wname, cn );
+		}
+	}
+
 	if( vr_cur_weapon < 0 )
 		return;
-
-	w = IN_VRActiveWeapon( &player );
 
 	// the rounds the game says are in the weapon: the reload by hand knows from this whether the weapon was empty
 	if( w )
@@ -1099,6 +1184,8 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_reserve );
 	Cvar_RegisterVariable( &vr_in_shell );
 	Cvar_RegisterVariable( &vr_in_hold );
+	Cmd_AddCommand( "vr_dualwield", IN_VRDualWield_f, "vr_dualwield <right weapon> <left weapon>: the game's dual wield, by weapon names" );
+	Cmd_AddCommand( "vr_invdump", IN_VRInvDump_f, "print what is in the six inventory slots of the player" );
 	Cvar_RegisterVariable( &vr_in_padlock );
 	Cvar_RegisterVariable( &vr_in_ourmenu );
 	Cvar_RegisterVariable( &vr_in_mainmenu );
@@ -1113,6 +1200,11 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_org_z );
 	Cvar_RegisterVariable( &vr_in_buttons );
 	Cvar_RegisterVariable( &vr_in_mask );
+	Cvar_RegisterVariable( &vr_in_mask2 );
+	Cvar_RegisterVariable( &vr_in_wname );
+	Cvar_RegisterVariable( &vr_in_lhand_valid );
+	Cvar_RegisterVariable( &vr_left_use );
+	Cvar_RegisterVariable( &vr_lgrip_migrated );
 	Cvar_RegisterVariable( &vr_in_hit_x );
 	Cvar_RegisterVariable( &vr_in_hit_y );
 	Cvar_RegisterVariable( &vr_in_hit_z );
@@ -2235,7 +2327,7 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 	Cvar_DirectSetValue( &vr_in_dual_srv, in_game ? (float)SV_VRDualState() : -1.0f );
 
 	// the reload system keeps some buttons away from the game while it is using them, and presses reload when it is done
-	buttons &= ~(int)vr_in_mask.value;
+	buttons &= ~(( int )vr_in_mask.value | ( int )vr_in_mask2.value );
 
 	if( in_game && vr_in_reload.value > 0.5f )
 		buttons |= BIT( VRB_RELOAD );
@@ -2253,6 +2345,20 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 
 	if( buttons & BIT( VRB_RGRIP ))
 		vr_use_until = host.realtime + 0.35;
+
+	// the left grip is a use key too, when nothing else wants it: the reload and holster systems take it away (vr_in_mask / mask2) while it
+	// holds a weapon or a holster, and what is left is a free grip
+	if( vr_left_use.value > 0.5f && !vr_lgrip_migrated.value )
+	{
+		// the left grip used to be the flashlight ("f"): one time it becomes use
+		if( !Q_stricmp( vr_key_lgrip.string, "f" ))
+			Cvar_DirectSet( &vr_key_lgrip, vr_key_rgrip.string );
+
+		Cvar_DirectSetValue( &vr_lgrip_migrated, 1.0f );
+	}
+
+	if( vr_left_use.value > 0.5f && ( buttons & BIT( VRB_LGRIP )) && !Q_stricmp( vr_key_lgrip.string, vr_key_rgrip.string ))
+		vr_use_left_until = host.realtime + 0.35;
 
 	if( vr_in_dual.value > 0.5f && vr_in_dual_lmelee.value < 0.5f && FBitSet( buttons, BIT( VRB_LTRIGGER )) && !FBitSet( buttons, BIT( VRB_RTRIGGER )))
 	{
@@ -2276,6 +2382,13 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 			aim_rel = vr_in_hand_yaw.value;
 			aim_pitch = vr_in_hand_pitch.value;
 		}
+	}
+	else if( vr_in_lhand_valid.value > 0.5f && vr_use_aim.value >= 1.0f && host.realtime < vr_use_left_until && host.realtime >= vr_hand_aim_until )
+	{
+		// the left grip uses what the left hand points at
+		mode = 2;
+		aim_rel = vr_in_lhand_yaw.value;
+		aim_pitch = vr_in_lhand_pitch.value;
 	}
 	else if( vr_in_hand_valid.value > 0.5f && ( mode >= 3 || host.realtime < vr_hand_aim_until ))
 	{
@@ -2543,7 +2656,7 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 	y = vr_in_stick_y.value;
 
 	// "up" means straight up: pushed up but already well to the side is a turn, not the quick slot selector
-	if( in_game && y > 0.7f && !vr_up_latched && fabs( vr_in_turn.value ) <= y * tan( DEG2RAD( bound( 2.0f, vr_slot_cone.value, 45.0f ))))
+	if( in_game && y > 0.7f && !vr_up_latched && Cvar_VariableInteger( "vr_holster" ) == 0 && fabs( vr_in_turn.value ) <= y * tan( DEG2RAD( bound( 2.0f, vr_slot_cone.value, 45.0f ))))
 	{
 		vec3_t o, d;
 

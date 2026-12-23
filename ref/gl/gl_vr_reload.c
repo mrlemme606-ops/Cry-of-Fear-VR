@@ -2403,7 +2403,8 @@ void VR_ReloadTick( void )
 			gEngfuncs.Cvar_SetValue( "vr_rl_mute_on", 0.0f );
 		}
 
-		if( near_gun )
+		// the left grip that holds the weapon is not a use key (a free one is)
+		if( near_gun || rl.twohand )
 			mask |= 1 << RLB_LGRIP;
 
 		gEngfuncs.Cvar_SetValue( "vr_in_mask", (float)mask );
