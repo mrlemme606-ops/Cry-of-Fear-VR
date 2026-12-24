@@ -4568,6 +4568,21 @@ static void R_VRDrawHeldShell( void )
 		R_VRDrawModelAt( name, origin, angles, scale );
 }
 
+// The rounds that were thrown out of the gun (gl_vr_reload.c)
+static void R_VRDrawCasings( void )
+{
+	vec3_t origin, angles;
+	char name[64];
+	float scale = 1.0f;
+	int i;
+
+	for( i = 0; i < 6; i++ )
+	{
+		if( VR_ReloadCasingDraw( i, origin, angles, &scale, name, sizeof( name )))
+			R_VRDrawModelAt( name, origin, angles, scale );
+	}
+}
+
 // The weapons in the holsters on your body (gl_vr_holster.c)
 static void R_VRDrawHolsters( void )
 {
@@ -5093,6 +5108,7 @@ void R_DrawViewModel( void )
 		R_VRDrawLeftHand( true );
 		R_VRDrawHeldShell();
 		R_VRDrawHolsters();
+		R_VRDrawCasings();
 		VR_DrawArmCap();
 		g_studio.interpolate = true;
 

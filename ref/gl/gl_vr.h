@@ -142,6 +142,7 @@ void VR_TurnFrame( vec3_t frame[3], vec3_t carried[3], float pitch, float yaw, f
 void VR_AxesToAngles( const vec3_t f, const vec3_t l, const vec3_t u, vec3_t angles );	// entity angles of an orientation (the pitch is stored negated)
 qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs );
 void VR_SetLeftHandAnchor( const vec3_t pos, const float *ofs, const vec3_t frame[3] );	// the universal left hand sits at this point instead of the controller (NULL = back at the controller)
+void VR_LeftHandPoseAt( const vec3_t at, const vec3_t frame[3], const float *ofs, vec3_t origin, vec3_t angles );	// where the left hand model sits for a hand at this place, turned like this frame
 qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs, vec3_t axes[3] );
 qboolean VR_GetHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up );
 void VR_GetHeadGame( vec3_t pos, float *yaw );
@@ -212,6 +213,7 @@ void VR_HolsterInitCvars( void );
 void VR_HolsterTick( void );
 qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// the weapon in holster idx, if one is to be drawn
 qboolean VR_HolsterHidesWeapon( void );	// the weapon in the hand is put away (the game would not do it): not drawn
+qboolean VR_ReloadCasingDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// a round thrown out of the gun
 qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// a shell in the left hand (shotgun)
 qboolean VR_ReloadBoltFollows( const char *bonename );
 qboolean VR_ReloadWantsModelDump( void );	// once per weapon whose bones are guessed: the renderer prints its bones and animations	// this bone (the left arm) moves with the pump

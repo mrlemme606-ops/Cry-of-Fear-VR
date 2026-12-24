@@ -2397,6 +2397,48 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 	return true;
 }
 
+/*
+===============
+VR_LeftHandPoseAt
+
+The same pose as VR_GetLeftHandPoseAxes, for a hand at a place of our choosing (at), turned like a frame (forward, left, up): where the
+model of the left hand sits then. The magazine that was thrown out of the gun is drawn in the pose of a hand that holds it, and that hand is at the magazine well.
+===============
+*/
+void VR_LeftHandPoseAt( const vec3_t at, const vec3_t frame[3], const float *ofs, vec3_t origin, vec3_t angles )
+{
+	vec3_t C[3], M[3], q, r;
+	float o[6] = { 0, 0, 0, 0, 0, 0 }, xy, pitch, yaw, roll;
+
+	if( ofs )
+		memcpy( o, ofs, sizeof( o ));
+
+	xy = sqrt( frame[0][0] * frame[0][0] + frame[0][1] * frame[0][1] );
+	pitch = RAD2DEG( atan2( -frame[0][2], xy ));
+	yaw = RAD2DEG( atan2( frame[0][1], frame[0][0] ));
+	roll = RAD2DEG( atan2( frame[1][2], frame[2][2] ));
+
+	if( vr_lh_flip_roll.value )
+		roll = -roll;
+
+	VectorSet( q, pitch + vr_lh_pitch.value, yaw + vr_lh_yaw.value, roll + vr_lh_roll.value );
+	AngleVectors( q, M[0], r, M[2] );
+	VectorNegate( r, M[1] );
+
+	VectorCopy( frame[0], C[0] );
+	VectorCopy( frame[1], C[1] );
+	VectorCopy( frame[2], C[2] );
+	VR_TurnFrame( C, M, o[3], o[4], o[5] );
+
+	VectorMA( at, -( vr_lh_grip_x.value + o[0] ), C[0], origin );
+	VectorMA( origin, -( vr_lh_grip_y.value + o[1] ), C[1], origin );
+	VectorMA( origin, -( vr_lh_grip_z.value + o[2] ), C[2], origin );
+
+	if( o[3] || o[4] || o[5] )
+		VR_AxesToAngles( M[0], M[1], M[2], angles );
+	else VectorSet( angles, -q[PITCH], q[YAW], q[ROLL] );
+}
+
 qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 {
 	vec3_t axes[3];

@@ -174,6 +174,8 @@ static CVAR_DEFINE_AUTO( vr_rl_rv_gate_x, "0", FCVAR_ARCHIVE, "revolver: where t
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_y, "0", FCVAR_ARCHIVE, "revolver: where the rounds go in: to the left of the gun" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_z, "0", FCVAR_ARCHIVE, "revolver: where the rounds go in: above the middle of the cylinder" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_radius, "7", FCVAR_ARCHIVE, "revolver: how close the round has to be to the cylinder to go in" );
+static CVAR_DEFINE_AUTO( vr_rl_eject_fx, "1", FCVAR_ARCHIVE, "1 = working the bolt, pump or slide throws a round out of the gun" );
+static CVAR_DEFINE_AUTO( vr_rl_eject_scale, "1.4", FCVAR_ARCHIVE, "size of the round that is thrown out" );
 static CVAR_DEFINE_AUTO( vr_rl_long_travel, "1.8", FCVAR_ARCHIVE, "how much farther than the model data the bolt / pump of a long gun (rifles, shotgun, M16...) moves, for the eye and for the hand" );
 static CVAR_DEFINE_AUTO( vr_rl_rf_lift, "3", FCVAR_ARCHIVE, "rifle: how far your left hand has to move up to lift the bolt handle, and down to lower it again (units)" );
 static CVAR_DEFINE_AUTO( vr_rl_rf_lift_vis, "0", FCVAR_ARCHIVE, "rifle: how far the bolt handle is shown lifted (model units), on top of its turn" );
@@ -338,7 +340,18 @@ static struct
 	qboolean	rv_rel_valid;
 	float		rv_swing;	// how fast the gun is swung to the right
 	double		rv_swing_ok;
-	double		noammo_next;
+	double		noammo_next, noclick_next, eject_next;
+
+	// the rounds that were thrown out of the gun by the bolt, the pump or the slide
+	struct
+	{
+		qboolean	live;
+		qboolean	rest;
+		vec3_t		org, vel, ang, spin;
+		double		end, last;
+		char		model[48];
+		float		scale;
+	} cas[6];
 	vec3_t		anchor_pt;	// where the left hand sits on a bolt (also the cut of the arm)
 	qboolean	dumped;		// the bones and animations of the model were printed
 } rl;
@@ -567,9 +580,15 @@ static void RL_SoundAt( int ev, const float *pos )
 		gEngfuncs.Con_Printf( "VR reload: sound '%s' -> %s %d-%d%s\n", rl_event_names[ev], path, start, end, pos ? " (from the world)" : "" );
 }
 
+static void RL_EjectRound( void );
+
 static void RL_Sound( int ev )
 {
 	RL_SoundAt( ev, NULL );
+
+	// the bolt, the pump or the slide going back throws the round in the chamber out
+	if( ev == RLE_BOLTBACK )
+		RL_EjectRound();
 }
 
 // scale 1 and the arm cut of the universal left hand until the weapon has its own
@@ -1305,6 +1324,136 @@ void VR_ReloadDropEnd( void )
 }
 
 // the falling magazine: gravity, the floor, and a sound from the place where it lands. Then it is gone
+// A round thrown out of the port at the side of the gun: it flies to the right, falls, bounces on the floor and lies there for a while
+static void RL_EjectRound( void )
+{
+	vec3_t port, right;
+	int i, slot = -1;
+
+	if( !vr_rl_eject_fx.value || !rl.active || !rl.def || gp_cl->time < rl.eject_next )
+		return;
+
+	rl.eject_next = gp_cl->time + 0.25;
+
+	for( i = 0; i < 6 && slot < 0; i++ )
+		if( !rl.cas[i].live )
+			slot = i;
+
+	if( slot < 0 )
+	{
+		// all busy: the one that has lain there longest goes
+		slot = 0;
+
+		for( i = 1; i < 6; i++ )
+			if( rl.cas[i].end < rl.cas[slot].end )
+				slot = i;
+	}
+
+	VectorNegate( rl.gun_left, right );
+
+	if( rl.zone_have[RLZ_BOLT] )
+		VectorCopy( rl.zone[RLZ_BOLT], port );
+	else VectorCopy( rl.gun_org, port );
+
+	VectorMA( port, 1.5f, right, port );
+	VectorMA( port, 1.0f, rl.gun_up, port );
+
+	rl.cas[slot].live = true;
+	rl.cas[slot].rest = false;
+	VectorCopy( port, rl.cas[slot].org );
+	VectorScale( right, gEngfuncs.COM_RandomFloat( 90.0f, 150.0f ), rl.cas[slot].vel );
+	VectorMA( rl.cas[slot].vel, gEngfuncs.COM_RandomFloat( 50.0f, 110.0f ), rl.gun_up, rl.cas[slot].vel );
+	VectorMA( rl.cas[slot].vel, gEngfuncs.COM_RandomFloat( -40.0f, 15.0f ), rl.gun_fwd, rl.cas[slot].vel );
+
+	// the angles of an entity keep the pitch negated: it is only a spin, it does not matter
+	VectorSet( rl.cas[slot].ang, gEngfuncs.COM_RandomFloat( 0.0f, 360.0f ), gEngfuncs.COM_RandomFloat( 0.0f, 360.0f ), gEngfuncs.COM_RandomFloat( 0.0f, 360.0f ));
+	VectorSet( rl.cas[slot].spin, gEngfuncs.COM_RandomFloat( -900.0f, 900.0f ), gEngfuncs.COM_RandomFloat( -900.0f, 900.0f ), gEngfuncs.COM_RandomFloat( -900.0f, 900.0f ));
+	rl.cas[slot].last = gp_cl->time;
+	rl.cas[slot].end = gp_cl->time + 5.0;
+	rl.cas[slot].scale = bound( 0.2f, vr_rl_eject_scale.value, 6.0f );
+	Q_strncpy( rl.cas[slot].model, rl.def->shells ? "models/shotgunshell.mdl" : "models/shell.mdl", sizeof( rl.cas[slot].model ));
+}
+
+static void RL_CasingsUpdate( void )
+{
+	int i, k;
+
+	for( i = 0; i < 6; i++ )
+	{
+		float dt;
+		vec3_t np;
+		pmtrace_t tr_;
+
+		if( !rl.cas[i].live )
+			continue;
+
+		if( gp_cl->time > rl.cas[i].end )
+		{
+			rl.cas[i].live = false;
+			continue;
+		}
+
+		dt = bound( 0.001f, (float)( gp_cl->time - rl.cas[i].last ), 0.05f );
+		rl.cas[i].last = gp_cl->time;
+
+		if( rl.cas[i].rest )
+			continue;
+
+		rl.cas[i].vel[2] -= 800.0f * dt;
+		VectorMA( rl.cas[i].org, dt, rl.cas[i].vel, np );
+
+		for( k = 0; k < 3; k++ )
+			rl.cas[i].ang[k] += rl.cas[i].spin[k] * dt;
+
+		tr_ = gEngfuncs.CL_TraceLine( rl.cas[i].org, np, PM_WORLD_ONLY );
+
+		if( tr_.fraction < 1.0f || tr_.startsolid )
+		{
+			float d = DotProduct( rl.cas[i].vel, tr_.plane.normal );
+
+			// bounce off the floor (or the wall), less each time; when it hardly moves any more it lies there
+			VectorMA( rl.cas[i].vel, -1.35f * d, tr_.plane.normal, rl.cas[i].vel );
+			VectorScale( rl.cas[i].vel, 0.6f, rl.cas[i].vel );
+			VectorScale( rl.cas[i].spin, 0.5f, rl.cas[i].spin );
+			VectorMA( tr_.endpos, 0.3f, tr_.plane.normal, rl.cas[i].org );
+
+			if( DotProduct( rl.cas[i].vel, rl.cas[i].vel ) < 40.0f * 40.0f )
+			{
+				VectorClear( rl.cas[i].vel );
+				VectorClear( rl.cas[i].spin );
+				rl.cas[i].rest = true;
+			}
+
+			continue;
+		}
+
+		VectorCopy( np, rl.cas[i].org );
+	}
+}
+
+// a round that was thrown out of the gun (renderer): where, how it is turned, and what it is
+qboolean VR_ReloadCasingDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize )
+{
+	if( idx < 0 || idx >= 6 || !rl.cas[idx].live )
+		return false;
+
+	VectorCopy( rl.cas[idx].org, origin );
+	VectorCopy( rl.cas[idx].ang, angles );
+	*scale = rl.cas[idx].scale;
+	Q_strncpy( model, rl.cas[idx].model, modelsize );
+	return true;
+}
+
+// the trigger was pulled on a gun that has to be racked, bolted or closed first (or has no magazine): the click of an empty gun
+static void RL_FireBlockedFeedback( int mask, int pressed )
+{
+	if( !( mask & ( 1 << RLB_RTRIGGER )) || !( pressed & ( 1 << RLB_RTRIGGER )) || gp_cl->time < rl.noclick_next )
+		return;
+
+	rl.noclick_next = gp_cl->time + 0.3;
+	RL_PlayFile( "weapons/weapon_fire_empty_noclick.wav" );
+}
+
 static void RL_DropUpdate( void )
 {
 	float dt;
@@ -1364,15 +1513,17 @@ static void RL_StartDropAtWell( void )
 	rl.drop_active = true;
 	rl.drop_hit = false;
 
-	// the falling magazine is drawn in the pose of a hand that holds it: that hand sits at the well, give or take its own offset to the controller
-	if( rl.left_org[0] != 0.0f || rl.left_org[1] != 0.0f || rl.left_org[2] != 0.0f )
+	// the falling magazine is drawn in the pose of a hand that holds it. The magazine sits at the well, so the hand does: that pose, with
+	// the gun's axes for the hand's
 	{
-		VectorSubtract( rl.left_org, rl.lhand, rl.drop_pos );
-		VectorAdd( at, rl.drop_pos, rl.drop_pos );
-	}
-	else VectorCopy( at, rl.drop_pos );
+		vec3_t fr[3];
 
-	VectorCopy( rl.left_ang, rl.drop_ang );
+		VectorCopy( rl.gun_fwd, fr[0] );
+		VectorCopy( rl.gun_left, fr[1] );
+		VectorCopy( rl.gun_up, fr[2] );
+		VR_LeftHandPoseAt( at, (const vec3_t *)fr, rl.ofs[0], rl.drop_pos, rl.drop_ang );
+	}
+
 	VectorSet( rl.drop_vel, 0.0f, 0.0f, -40.0f );
 	rl.drop_spin[0] = gEngfuncs.COM_RandomFloat( -240.0f, 240.0f );
 	rl.drop_spin[1] = gEngfuncs.COM_RandomFloat( -120.0f, 120.0f );
@@ -2273,6 +2424,7 @@ void VR_ReloadTick( void )
 	// a magazine that was let go of goes on falling, whatever else happens
 	if( rl.drop_active )
 		RL_DropUpdate();
+		RL_CasingsUpdate();
 
 	buttons = cv_buttons ? (int)cv_buttons->value : 0;
 	in_menu = cv_menu && cv_menu->value > 0.5f;
@@ -2472,6 +2624,7 @@ void VR_ReloadTick( void )
 		qboolean rf_noswing = false;
 
 		RL_RifleTick( buttons, pressed, lpos, pouch, &mask, &rf_noswing );
+		RL_FireBlockedFeedback( mask, pressed );
 
 		if( near_gun || rl.twohand )
 			mask |= 1 << RLB_LGRIP;
@@ -2487,6 +2640,7 @@ void VR_ReloadTick( void )
 		qboolean rv_noswing = false;
 
 		RL_RevolverTick( buttons, pressed, lpos, pouch, &mask, &rv_noswing );
+		RL_FireBlockedFeedback( mask, pressed );
 
 		if( near_gun || rl.twohand )
 			mask |= 1 << RLB_LGRIP;
@@ -2502,6 +2656,7 @@ void VR_ReloadTick( void )
 		qboolean sg_noswing = false;
 
 		RL_ShotgunTick( buttons, pressed, lpos, pouch, grip_pt, &mask, &sg_noswing );
+		RL_FireBlockedFeedback( mask, pressed );
 
 		if( near_gun || rl.twohand )
 			mask |= 1 << RLB_LGRIP;
@@ -2807,6 +2962,7 @@ void VR_ReloadTick( void )
 	if( near_gun || rl.twohand )
 		mask |= 1 << RLB_LGRIP;
 
+	RL_FireBlockedFeedback( mask, pressed );
 	gEngfuncs.Cvar_SetValue( "vr_in_mask", (float)mask );
 	gEngfuncs.Cvar_SetValue( "vr_in_noswing", noswing ? 1.0f : 0.0f );
 	RL_SetHold( false );
@@ -2845,6 +3001,8 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_z );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_radius );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_long_travel );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_eject_fx );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_eject_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rf_lift );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rf_lift_vis );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rf_rot );
