@@ -104,6 +104,21 @@ static void HS_SlotCommand( const char *tpl, int slot, char *out, size_t size )
 	Q_snprintf( out, size, "%.*s%d%s", (int)( p - tpl ), tpl, slot, p + 2 );
 }
 
+// what the game keeps for a slot is a path ("inventoryitems/weapons/weapon_glock.txt"): the weapon's own name is "glock"
+static void HS_Normalize( char *name )
+{
+	char *p, *dot;
+
+	if(( p = strrchr( name, '/' )) != NULL || ( p = strrchr( name, '\\' )) != NULL )
+		memmove( name, p + 1, strlen( p + 1 ) + 1 );
+
+	if(( dot = strchr( name, '.' )) != NULL )
+		*dot = 0;
+
+	if( !Q_strnicmp( name, "weapon_", 7 ))
+		memmove( name, name + 7, strlen( name + 7 ) + 1 );
+}
+
 static float HS_Cv( int slot, const char *what )
 {
 	char name[32];
@@ -210,8 +225,9 @@ void VR_HolsterTick( void )
 
 	for( i = 1; i <= HS_SLOTS; i++ )
 	{
-		if( !VR_CofSlotName( i, hs.name[i], sizeof( hs.name[i] )))
-			hs.name[i][0] = 0;
+		if( VR_CofSlotName( i, hs.name[i], sizeof( hs.name[i] )))
+			HS_Normalize( hs.name[i] );
+		else hs.name[i][0] = 0;
 
 		if( hs.name[i][0] && wname[0] && Q_stristr( wname, hs.name[i] ))
 			hs.game_slot = i;

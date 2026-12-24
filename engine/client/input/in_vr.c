@@ -100,6 +100,7 @@ static CVAR_DEFINE_AUTO( vr_in_clip_set, "-1", 0, "(internal) set the rounds in 
 static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_reserve, "-1", 0, "(internal) rounds of its kind that you carry besides the weapon's own clip (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_shell, "0", 0, "(internal) a round was put into the weapon by hand (shell, revolver bullet): one round from your supply goes into the weapon. The value is how many fit" );
+static CVAR_DEFINE_AUTO( vr_in_nogame, "0", 0, "(internal) a weapon that is reloaded by hand: a reload the game starts on its own is cancelled the moment it starts" );
 static CVAR_DEFINE_AUTO( vr_in_hold, "0", 0, "(internal) the weapon must not start anything of its own (an automatic reload when it runs empty): its next attack time is kept in the future" );
 static double vr_clothes_time;
 static qboolean vr_clothes_seen;
@@ -829,6 +830,45 @@ static void IN_VRWeaponTick( void )
 			*(float *)( w + CBW_NEXT_PRIMARY ) = until;
 	}
 
+	// A weapon that is reloaded by hand must not reload on its own (it does when it runs empty, or when the shot is over: through a queued
+	// reload, which the attack time does not hold back). The game's reload is the same on all three: the weapon's state (offset 296) goes to
+	// 2 and its think (offset 120) becomes the function that finishes the reload (DoReload, ResetCylinder); the shotgun has its own phase
+	// (456) and a queued reload (420), the revolver throws its rounds out first (clip, offset 484) and sets a flag (508). All that is undone the
+	// moment it shows
+	{
+		static int prev_clip = -1;
+		int *state = w ? (int *)( w + 296 ) : NULL, *phase = w ? (int *)( w + 456 ) : NULL;
+
+		if( vr_in_nogame.value >= 0.5f && w )
+		{
+			qboolean shotgun = Q_stristr( vr_active_class, "shotgun" ) != NULL;
+			qboolean revolver = Q_stristr( vr_active_class, "revolver" ) != NULL;
+
+			if( *state == 2 || ( shotgun && ( *phase != 0 || w[420] )))
+			{
+				*state = 0;
+				*phase = 0;
+				*(int *)( w + 120 ) = 0;		// the think that would finish the reload
+				*(int *)( w + CBW_INRELOAD ) = 0;
+
+				if( shotgun ) w[420] = 0;
+				if( revolver )
+				{
+					w[508] = 0;
+
+					// it threw its rounds out as it started: they are back
+					if( prev_clip > 0 && *(int *)( w + CBW_CLIP ) == 0 )
+						*(int *)( w + CBW_CLIP ) = prev_clip;
+				}
+
+				if( Cvar_VariableInteger( "vr_rl_debug" ))
+					Con_Printf( "VR reload: the game started a reload of %s by itself, it was cancelled\n", vr_active_class );
+			}
+			else prev_clip = *(int *)( w + CBW_CLIP );
+		}
+		else prev_clip = -1;
+	}
+
 	// the magazine was taken out (0 rounds) or put back (what it had): the number the game shows and shoots with
 	if( vr_in_clip_set.value >= 0.0f )
 	{
@@ -1184,6 +1224,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_reserve );
 	Cvar_RegisterVariable( &vr_in_shell );
 	Cvar_RegisterVariable( &vr_in_hold );
+	Cvar_RegisterVariable( &vr_in_nogame );
 	Cmd_AddCommand( "vr_dualwield", IN_VRDualWield_f, "vr_dualwield <right weapon> <left weapon>: the game's dual wield, by weapon names" );
 	Cmd_AddCommand( "vr_invdump", IN_VRInvDump_f, "print what is in the six inventory slots of the player" );
 	Cvar_RegisterVariable( &vr_in_padlock );

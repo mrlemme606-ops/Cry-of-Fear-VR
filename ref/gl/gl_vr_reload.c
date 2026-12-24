@@ -57,6 +57,7 @@ typedef struct
 	int		rifle;		// > 0: a bolt-action rifle, this many rounds fit. The bolt handle is bolt_bone
 	qboolean	fallback;	// the bone names of mag_bones / bolt_bone are guesses: if no such bone is ever seen, the zones sit where vr_rl_fb_* says
 	const char	*bolt_move;	// more bones that move with the bolt (they do not decide where its zone is)
+	qboolean	unlimited;	// it never runs out of ammo (the Famas): there is always a magazine to take
 } vr_rl_def_t;
 
 static const vr_rl_def_t rl_defs[] =
@@ -81,7 +82,7 @@ static const vr_rl_def_t rl_defs[] =
 	// whose name says "reload" (frame 40, like the M16), the bones are found by their likely names, and where none is found the zones are
 	// where vr_rl_fb_* put them (vr_rl_debug 1 prints the distances). vr_vm_seqlist and vr_vm_dump_tex 2 give the real numbers and names
 	// bones from the model: fam_mag (and its bullets), fam_charginghandle, fam_bolt. The animation "reload" is the one with the hand on the magazine
-	{ "v_famas", -2, 40, -1, 0, "fam_mag+fam_bullets+fam_bulletgay", "fam_charginghandle", "^l_", 2.5f, RULE_RACK, false, true, true, false, 0, 0, 0, false, "fam_bolt" },
+	{ "v_famas", -2, 40, -1, 0, "fam_mag+fam_bullets+fam_bulletgay", "fam_charginghandle", "^l_", 2.5f, RULE_RACK, false, true, true, false, 0, 0, 0, false, "fam_bolt", true },
 	{ "v_booklazer", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 	{ "v_axe", -1, 0, -1, 0, "", "", "^l_", 0.0f, RULE_NONE, false, false, false, false },
 };
@@ -167,8 +168,8 @@ static CVAR_DEFINE_AUTO( vr_rl_sg_gate_side, "0", FCVAR_ARCHIVE, "shotgun: where
 static CVAR_DEFINE_AUTO( vr_rl_sg_gate_radius, "7", FCVAR_ARCHIVE, "shotgun: how close the shell has to be to where the shells go in" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_swing, "80", FCVAR_ARCHIVE, "revolver: how fast the gun has to be swung to the right (units a second) to close the cylinder. Opening it is only done with B" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_tilt, "40", FCVAR_ARCHIVE, "revolver: how far the muzzle has to point up (degrees above level) with the cylinder open for the rounds to fall out" );
-static CVAR_DEFINE_AUTO( vr_rl_rv_force, "1", FCVAR_ARCHIVE, "revolver: 1 = the cylinder can only be closed when it is full, or when you carry no more rounds. 0 = any time" );
-static CVAR_DEFINE_AUTO( vr_rl_rv_open, "3.5", FCVAR_ARCHIVE, "revolver: how far the cylinder swings out to the left (model units), if its bone is found" );
+static CVAR_DEFINE_AUTO( vr_rl_rv_must_fill, "0", FCVAR_ARCHIVE, "revolver: 1 = the cylinder can only be closed when it is full, or when you carry no more rounds. 0 = close it with as many rounds in it as you put in" );
+static CVAR_DEFINE_AUTO( vr_rl_rv_open, "1.4", FCVAR_ARCHIVE, "revolver: how far the cylinder swings out to the left (model units), if its bone is found" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_x, "0", FCVAR_ARCHIVE, "revolver: where the rounds go in, relative to the middle of the cylinder: forward along the gun" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_y, "0", FCVAR_ARCHIVE, "revolver: where the rounds go in: to the left of the gun" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_gate_z, "0", FCVAR_ARCHIVE, "revolver: where the rounds go in: above the middle of the cylinder" );
@@ -514,7 +515,7 @@ static void RL_PlayFile( const char *path )
 // there is nothing left to take from the pouch
 static void RL_NoAmmoFeedback( void )
 {
-	if( gp_cl->time < rl.noammo_next )
+	if( gp_cl->time < rl.noammo_next || ( rl.def && rl.def->unlimited ))
 		return;
 
 	rl.noammo_next = gp_cl->time + 0.7;
@@ -975,12 +976,23 @@ qboolean VR_ReloadBoneHidden( qboolean left_pass, const char *bonename, qboolean
 		return true;
 
 	// the rounds of the revolver: only as many as are in it (rev_head1 ... rev_head5)
-	if( rl.def->cyl && vr_rl_manual.value && !Q_strnicmp( bonename, "rev_head", 8 ) && bonename[8] >= '1' && bonename[8] <= '9' )
+	// (each round has two bones: ref_roundN and, under it, rev_headN)
+	if( rl.def->cyl && vr_rl_manual.value )
 	{
-		int clip = RL_TrueClip();
+		int digit = -1;
 
-		if( clip >= 0 && ( bonename[8] - '0' ) > clip )
-			return true;
+		if( !Q_strnicmp( bonename, "rev_head", 8 ))
+			digit = bonename[8];
+		else if( !Q_strnicmp( bonename, "ref_round", 9 ))
+			digit = bonename[9];
+
+		if( digit >= '1' && digit <= '9' )
+		{
+			int clip = RL_TrueClip();
+
+			if( clip >= 0 && ( digit - '0' ) > clip )
+				return true;
+		}
 	}
 
 	return base_hidden;
@@ -1053,7 +1065,7 @@ qboolean VR_ReloadWantsIdle( void )
 
 	// the shotgun, the revolver and the rifle are loaded by hand: the animations of the game's own reload (the pump it does by itself after a shot is
 	// one of them) are not shown
-	if( vr_rl_manual.value && ( rl.def->shells || rl.def->cyl || rl.def->rifle ) && RL_LabelHas( rl.obs, "reload" ))
+	if( vr_rl_manual.value && ( rl.def->shells || rl.def->cyl || rl.def->rifle ) && ( RL_LabelHas( rl.obs, "reload" ) || RL_LabelHas( rl.obs, "rel_" )))
 		return true;
 
 	return rl.state != RL_READY || (int)vr_rl_tune.value == 2;
@@ -1501,6 +1513,17 @@ static void RL_GripPoint( vec3_t out )
 	VectorMA( out, vr_rl_grip_z.value, rl.gun_up, out );
 }
 
+static void RL_SetNoGame( qboolean on )
+{
+	static int sent = -1;
+
+	if( (int)on == sent )
+		return;
+
+	sent = on;
+	gEngfuncs.Cvar_SetValue( "vr_in_nogame", on ? 1.0f : 0.0f );
+}
+
 static void RL_SetHold( qboolean on )
 {
 	if( (int)on == rl.hold_sent )
@@ -1769,7 +1792,7 @@ static void RL_RevolverTick( int buttons, int pressed, const vec3_t lpos, const 
 	}
 	else if( rl.rv_open && (( pressed & ( 1 << RLB_B )) || ( rl.rv_emptied && rl.rv_swing > vr_rl_rv_swing.value && gp_cl->time > rl.rv_swing_ok )))
 	{
-		if( rl.rv_emptied && ( !vr_rl_rv_force.value || clip >= maxclip || reserve == 0 ))
+		if( rl.rv_emptied && ( !vr_rl_rv_must_fill.value || clip >= maxclip || reserve == 0 ))
 		{
 			rl.rv_open = false;
 			rl.rv_holding = false;
@@ -2264,6 +2287,9 @@ void VR_ReloadTick( void )
 	RL_CheckWeapon();
 	RL_UpdateTuning();
 
+	// a gun that is loaded by hand must not do its own reload (the engine cancels it as it starts)
+	RL_SetNoGame( rl.active && rl.def && ( rl.def->shells || rl.def->cyl || rl.def->rifle ) && vr_rl_manual.value );
+
 	// the weapon has to have been drawn very recently, otherwise it is not in your hand (dead, holstered, menu)
 	gun_ok = ( gp_cl->time - rl.gun_time ) < 0.5;
 
@@ -2561,7 +2587,7 @@ void VR_ReloadTick( void )
 				RL_Haptic( 1200.0f );
 				RL_SetState( RL_HOLDMAG );
 			}
-			else if( RL_Dist( lpos, pouch ) < vr_rl_pouch_radius.value && RL_Reserve() == 0 )
+			else if( RL_Dist( lpos, pouch ) < vr_rl_pouch_radius.value && RL_Reserve() == 0 && !rl.def->unlimited )
 			{
 				// nothing left to take
 				RL_NoAmmoFeedback();
@@ -2812,7 +2838,7 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_gate_side );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_sg_gate_radius );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_tilt );
-	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_force );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_must_fill );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_open );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_x );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_gate_y );

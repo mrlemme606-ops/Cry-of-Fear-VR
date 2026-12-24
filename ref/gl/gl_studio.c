@@ -4506,18 +4506,26 @@ static void R_VRDrawModelAt( const char *name, const vec3_t origin, const vec3_t
 	cl_entity_t *saved_ent = RI.currententity;
 	model_t *saved_model = RI.currentmodel;
 	float saved_blend = tr.blend;
+	static char bad[24][96];	// models that could not be loaded: not asked for again every frame (the engine prints an error each time)
+	static int nbad;
 	studiohdr_t *hdr;
 	model_t *mod;
+	int i;
+
+	for( i = 0; i < nbad; i++ )
+		if( !Q_stricmp( bad[i], name ))
+			return;
 
 	mod = gEngfuncs.Mod_ForName( name, false, true );
-
-	if( !mod || mod->type != mod_studio )
-		return;
-
-	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
+	hdr = ( mod && mod->type == mod_studio ) ? (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod ) : NULL;
 
 	if( !hdr || hdr->numseq <= 0 )
+	{
+		if( nbad < 24 )
+			Q_strncpy( bad[nbad++], name, sizeof( bad[0] ));
+
 		return;
+	}
 
 	memset( &vr_shell_ent, 0, sizeof( vr_shell_ent ));
 	vr_shell_ent.model = mod;
