@@ -671,6 +671,18 @@ static void HB_Haptic( int hand, float speed, float scale )
 	if( !vr_hb_haptic.value )
 		return;
 
+	// light touches come every frame while a weapon rests against something: now and then is enough
+	if( scale < 0.5f )
+	{
+		static double next_light[2];
+		double now = gp_host ? gp_host->realtime : 0.0;
+
+		if( hand < 0 || hand > 1 || ( now < next_light[hand] && next_light[hand] - now < 1.0 ))
+			return;
+
+		next_light[hand] = now + 0.35;
+	}
+
 	k = bound( 0.0f, ( speed - 1.0f ) / 5.0f, 1.0f ) * scale;
 	gEngfuncs.Cvar_SetValue( "vr_in_haptic_len", 900.0f + k * 3000.0f );
 	gEngfuncs.Cvar_SetValue( "vr_in_haptic", (float)( hand * 100 + ( k > 0.55f ? 2 : 1 )));

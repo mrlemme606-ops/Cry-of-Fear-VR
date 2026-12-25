@@ -182,6 +182,9 @@ qboolean VR_ReloadBoneHidden( qboolean left_pass, const char *bonename, qboolean
 qboolean VR_ReloadIsBoltBone( const char *bonename );
 qboolean VR_ReloadBoltOffset( float off[3], float *rot );	// rot: degrees the bolt handle is turned
 qboolean VR_ReloadWantsIdle( void );
+qboolean VR_ReloadKick( float *back, float *pitch );	// recoil of a shotgun / rifle shot, in place of its animation
+qboolean VR_ReloadGripOffset( float off[3] );	// where the left hand is on a gun held with two hands, from the weapon origin
+void VR_SetKickPass( qboolean on );	// the weapon pose asked for is the drawn one
 qboolean VR_ReloadTwoHandAim( void );
 qboolean VR_ReloadWeaponTwoHanded( void );
 qboolean VR_SkyModelsOn( void );
@@ -213,8 +216,8 @@ void VR_HolsterInitCvars( void );
 void VR_HolsterTick( void );
 qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// the weapon in holster idx, if one is to be drawn
 qboolean VR_HolsterHidesWeapon( void );	// the weapon in the hand is put away (the game would not do it): not drawn
-qboolean VR_ReloadCasingDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// a round thrown out of the gun
-qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// a shell in the left hand (shotgun)
+qboolean VR_ReloadCasingDraw( int idx, vec3_t origin, vec3_t angles, float *scale, float *length, char *model, size_t modelsize );	// a round thrown out of the gun
+qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, float *length, char *model, size_t modelsize );	// a shell in the left hand (shotgun)
 qboolean VR_ReloadBoltFollows( const char *bonename );
 qboolean VR_ReloadWantsModelDump( void );	// once per weapon whose bones are guessed: the renderer prints its bones and animations	// this bone (the left arm) moves with the pump
 qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up, vec3_t pos, qboolean *has_pos );

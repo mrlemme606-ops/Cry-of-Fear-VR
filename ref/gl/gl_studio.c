@@ -215,6 +215,7 @@ static qboolean r_force_builtin;	// the left weapon of a dual wield: draw it wit
 static qboolean r_vr_viewmodel;	// the weapon is being drawn at the VR hand
 static cl_entity_t vr_lhand_ent;	// the universal left hand
 static cl_entity_t vr_shell_ent;	// the shotgun shell in the left hand (manual reload)
+static float r_vr_shell_len;	// how long the cartridge being drawn really is, in units (0 = go by the model's name)
 static float r_vr_shell_scale;
 float r_sky_scale;		// > 0 while a sky model is drawn: shrinks it to fit the far clip plane
 static float r_vr_lscale;		// > 0: size of the left hand when it is drawn from the weapon model
@@ -613,6 +614,84 @@ StudioSetUpTransform
 
 ====================
 */
+// a cartridge or an empty case: the game's shell.mdl, 556shell.mdl, shotgunshell.mdl (not the ammo boxes)
+static qboolean R_VRIsShellModel( const model_t *mod )
+{
+	return mod && mod->type == mod_studio && Q_stristr( mod->name, "shell.mdl" ) != NULL;
+}
+
+/*
+===============
+R_VRShellFit
+
+The game's shell models are drawn far bigger than a cartridge is. This measures the model (the longest side of its mesh) and returns
+the factor that makes it as long as the real one: length units (1 unit = 1 inch).
+===============
+*/
+static float R_VRShellFit( model_t *mod, float length )
+{
+	static struct { const model_t *mod; char name[64]; float size; } seen[8];
+	static int count;
+	studiohdr_t *hdr;
+	float size = 0.0f;
+	int i;
+
+	if( length <= 0.0f )
+		length = Q_stristr( mod->name, "shotgun" ) ? 2.6f : ( Q_stristr( mod->name, "556" ) ? 2.0f : 1.1f );
+
+	for( i = 0; i < count && !size; i++ )
+	{
+		if( seen[i].mod == mod && !Q_strcmp( seen[i].name, mod->name ))
+			size = seen[i].size;
+	}
+
+	if( !size )
+	{
+		hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
+
+		if( !hdr || hdr->numbodyparts <= 0 )
+			return 1.0f;
+
+		mstudiobodyparts_t *bp = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
+		mstudiomodel_t *sm = (mstudiomodel_t *)((byte *)hdr + bp->modelindex);
+		const vec3_t *verts = (const vec3_t *)((byte *)hdr + sm->vertindex);
+		const byte *bone = (const byte *)hdr + sm->vertinfoindex;
+
+		// vertices are kept in the space of their bone: measure each bone's part, take the longest
+		for( int b = 0; b < hdr->numbones; b++ )
+		{
+			vec3_t lo = { 1e9f, 1e9f, 1e9f }, hi = { -1e9f, -1e9f, -1e9f };
+
+			for( int v = 0; v < sm->numverts; v++ )
+			{
+				if( bone[v] != b )
+					continue;
+
+				for( int k = 0; k < 3; k++ )
+				{
+					lo[k] = Q_min( lo[k], verts[v][k] );
+					hi[k] = Q_max( hi[k], verts[v][k] );
+				}
+			}
+
+			for( int k = 0; k < 3; k++ )
+				size = Q_max( size, hi[k] - lo[k] );
+		}
+
+		if( size < 0.01f )
+			return 1.0f;
+
+		if( count < 8 )
+		{
+			seen[count].mod = mod;
+			Q_strncpy( seen[count].name, mod->name, sizeof( seen[0].name ));
+			seen[count++].size = size;
+		}
+	}
+
+	return bound( 0.01f, length / size, 10.0f );
+}
+
 static void R_StudioSetUpTransform( cl_entity_t *e )
 {
 	vec3_t origin = Vec3( e->origin );
@@ -641,6 +720,10 @@ static void R_StudioSetUpTransform( cl_entity_t *e )
 			scale = r_vr_shell_scale;
 		else if( r_sky_scale > 0.0f )
 			scale = r_sky_scale;
+
+		// cartridges, ours and the ones the game throws out itself
+		if( R_VRIsShellModel( e->model ) && VR_IsActive( ))
+			scale *= R_VRShellFit( e->model, e == &vr_shell_ent ? r_vr_shell_len : 0.0f );
 
 		Matrix3x4_CreateFromEntity( g_studio.rotationmatrix, angles, origin, scale );
 
@@ -3138,6 +3221,30 @@ static void R_StudioClientEvents( void )
 		Matrix3x4_OriginFromMatrix( g_studio.rotationmatrix, e->attachment[3] );
 	}
 
+	// VR: just after a weapon switch the new model can still be playing the old one's animation number (or the old model the new
+	// one's), which may be a shooting animation there: a flash for a split second. Nothing can shoot that soon, so there is none
+	qboolean switching = false;
+
+	if( e == tr.viewent && VR_IsActive( ))
+	{
+		static const model_t *last_model;
+		static float last_switch;
+		static double quiet_until;
+		float sw = gEngfuncs.pfnGetCvarFloat( "vr_in_switch" );
+
+		if( e->model != last_model || sw != last_switch )
+		{
+			last_model = e->model;
+			last_switch = sw;
+			quiet_until = gp_host->realtime + 0.35;
+		}
+
+		switching = gp_host->realtime < quiet_until;
+
+		if( switching )
+			ClearBits( e->curstate.effects, EF_MUZZLEFLASH );
+	}
+
 	if( FBitSet( e->curstate.effects, EF_MUZZLEFLASH ))
 	{
 		dlight_t	*el = gEngfuncs.CL_AllocElight( 0 );
@@ -3173,6 +3280,10 @@ static void R_StudioClientEvents( void )
 	{
 		// ignore all non-client-side events
 		if( pevent[i].event < EVENT_CLIENT )
+			continue;
+
+		// muzzle flashes (5001, 5011, 5021, 5031) of an animation left over from a weapon switch
+		if( switching && pevent[i].event >= 5001 && pevent[i].event <= 5031 && pevent[i].event % 10 == 1 )
 			continue;
 
 		if( (float)pevent[i].frame > start && pevent[i].frame <= end )
@@ -4329,7 +4440,8 @@ static void R_StudioDrawModelInternal2( cl_entity_t *e, int flags )
 			R_StudioDrawPlayer( flags, &e->curstate );
 		else R_StudioDrawModel( flags );
 	}
-	else if( unlikely( r_studio_builtin_renderer.value ) || r_vr_viewmodel || r_force_builtin || r_sky_scale > 0.0f )
+	else if( unlikely( r_studio_builtin_renderer.value ) || r_vr_viewmodel || r_force_builtin || r_sky_scale > 0.0f
+		|| ( !e->player && R_VRIsShellModel( e->model ) && VR_IsActive( )))
 	{
 		if( e->player )
 			R_StudioDrawPlayer( flags, R_StudioGetPlayerState( e->index - 1 ));
@@ -4564,8 +4676,10 @@ static void R_VRDrawHeldShell( void )
 	char name[64];
 	float scale = 1.0f;
 
-	if( VR_ReloadShellDraw( origin, angles, &scale, name, sizeof( name )))
+	if( VR_ReloadShellDraw( origin, angles, &scale, &r_vr_shell_len, name, sizeof( name )))
 		R_VRDrawModelAt( name, origin, angles, scale );
+
+	r_vr_shell_len = 0.0f;
 }
 
 // The rounds that were thrown out of the gun (gl_vr_reload.c)
@@ -4578,9 +4692,11 @@ static void R_VRDrawCasings( void )
 
 	for( i = 0; i < 6; i++ )
 	{
-		if( VR_ReloadCasingDraw( i, origin, angles, &scale, name, sizeof( name )))
+		if( VR_ReloadCasingDraw( i, origin, angles, &scale, &r_vr_shell_len, name, sizeof( name )))
 			R_VRDrawModelAt( name, origin, angles, scale );
 	}
+
+	r_vr_shell_len = 0.0f;
 }
 
 // The weapons in the holsters on your body (gl_vr_holster.c)
@@ -4985,6 +5101,7 @@ void R_DrawViewModel( void )
 	int vr_saved_seq = 0;
 	float vr_saved_frame = 0.0f;
 	qboolean vr_restore_anim = false;
+	VR_SetKickPass( true );	// the weapon as it is drawn has the kick of a shot, nothing else does
 	qboolean vr_hand = VR_GetViewModelPose( vr_origin, vr_angles );
 
 	if( vr_hand )
@@ -5104,6 +5221,11 @@ void R_DrawViewModel( void )
 
 	if( vr_hand )
 	{
+		// Where the slide, bolt and magazine are comes from the weapon just drawn. It used to be taken over at the next draw of
+		// the weapon, so the left eye had the last frame's place and the right eye this frame's: a hand on the bolt was in two
+		// places at once while the gun moved
+		VR_ReloadZoneFlush();
+
 		R_VRDrawLeftHand( false );
 		R_VRDrawLeftHand( true );
 		R_VRDrawHeldShell();
@@ -5121,6 +5243,7 @@ void R_DrawViewModel( void )
 
 	r_vr_viewmodel = false;
 	r_vr_mirror = false;
+	VR_SetKickPass( false );
 
 	// restore depth range
 	pglDepthRange( gldepthmin, gldepthmax );

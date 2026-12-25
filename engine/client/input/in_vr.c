@@ -100,6 +100,7 @@ static CVAR_DEFINE_AUTO( vr_in_clip_set, "-1", 0, "(internal) set the rounds in 
 static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_reserve, "-1", 0, "(internal) rounds of its kind that you carry besides the weapon's own clip (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_shell, "0", 0, "(internal) a round was put into the weapon by hand (shell, revolver bullet): one round from your supply goes into the weapon. The value is how many fit" );
+static CVAR_DEFINE_AUTO( vr_in_switch, "0", 0, "(internal) counts weapon switches: the renderer drops muzzle flashes right after one" );
 static CVAR_DEFINE_AUTO( vr_in_nogame, "0", 0, "(internal) a weapon that is reloaded by hand: a reload the game starts on its own is cancelled the moment it starts" );
 static CVAR_DEFINE_AUTO( vr_in_hold, "0", 0, "(internal) the weapon must not start anything of its own (an automatic reload when it runs empty): its next attack time is kept in the future" );
 static double vr_clothes_time;
@@ -215,6 +216,7 @@ extern void IN_VRMeleeInit( void );
 extern int SV_VRDualState( void );
 extern void IN_VRMeleeFrame( void );
 static int vr_cur_weapon = -1;
+static double vr_clip_edit_time;	// the clip was changed by the manual reload: the drop in rounds that follows is not a shot
 static double vr_swing_hold, vr_lswing_hold;
 static double vr_swing_pending_until, vr_lswing_pending_until;
 
@@ -876,6 +878,7 @@ static void IN_VRWeaponTick( void )
 		{
 			*(int *)( w + CBW_CLIP ) = (int)vr_in_clip_set.value;
 			clip = (int)vr_in_clip_set.value;
+			vr_clip_edit_time = host.realtime;
 		}
 
 		Cvar_DirectSetValue( &vr_in_clip_set, -1.0f );
@@ -889,6 +892,7 @@ static void IN_VRWeaponTick( void )
 		if( w && clip > 0 && !*(int *)( w + CBW_INRELOAD ))
 		{
 			*(int *)( w + CBW_CLIP ) = clip - 1;
+			vr_clip_edit_time = host.realtime;
 
 			if( Cvar_VariableInteger( "vr_rl_debug" ))
 				Con_Printf( "VR reload: a round came out with the slide (%d -> %d)\n", clip, clip - 1 );
@@ -998,6 +1002,7 @@ void IN_VRUserMsg( const char *name, const byte *buf, int size )
 	}
 	else if( !Q_strcmp( name, "WpnDeploy" ))
 	{
+		Cvar_DirectSetValue( &vr_in_switch, vr_in_switch.value + 1.0f );
 		Cvar_DirectSetValue( &vr_in_haptic_len, 2200.0f );
 		Cvar_DirectSetValue( &vr_in_haptic, 101.0f );
 	}
@@ -1006,7 +1011,12 @@ void IN_VRUserMsg( const char *name, const byte *buf, int size )
 		int weapon = buf[1], clip = (signed char)buf[2];
 
 		if( buf[0] )
+		{
+			if( vr_cur_weapon != weapon && vr_in_dual.value < 0.5f )
+				Cvar_DirectSetValue( &vr_in_switch, vr_in_switch.value + 1.0f );
+
 			vr_cur_weapon = weapon;
+		}
 
 		// the clip of every weapon is remembered on its own: the first shot after taking a weapon out used to be
 		// missed when the game announced another weapon in between
@@ -1014,7 +1024,8 @@ void IN_VRUserMsg( const char *name, const byte *buf, int size )
 		static qboolean clip_known[256];
 		int before = ( clip_known[weapon & 255] ) ? clip_of[weapon & 255] : last_clip;
 
-		if( before >= 0 && clip >= 0 && clip < before && ( weapon == last_weapon || clip_known[weapon & 255] ))
+		if( before >= 0 && clip >= 0 && clip < before && ( weapon == last_weapon || clip_known[weapon & 255] )
+			&& host.realtime - vr_clip_edit_time > 0.25 )
 		{
 			double gap = host.realtime - last_shot;
 
@@ -1225,6 +1236,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_shell );
 	Cvar_RegisterVariable( &vr_in_hold );
 	Cvar_RegisterVariable( &vr_in_nogame );
+	Cvar_RegisterVariable( &vr_in_switch );
 	Cmd_AddCommand( "vr_dualwield", IN_VRDualWield_f, "vr_dualwield <right weapon> <left weapon>: the game's dual wield, by weapon names" );
 	Cmd_AddCommand( "vr_invdump", IN_VRInvDump_f, "print what is in the six inventory slots of the player" );
 	Cvar_RegisterVariable( &vr_in_padlock );

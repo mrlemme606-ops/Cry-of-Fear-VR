@@ -59,6 +59,7 @@ static CVAR_DEFINE_AUTO( vr_in_btn_b, "-1", FCVAR_ARCHIVE, "SteamVR button numbe
 static CVAR_DEFINE_AUTO( vr_index_trackpad, "0", FCVAR_ARCHIVE, "Valve Index: 0 = the trackpads do nothing (only the thumbsticks move and turn you). 1 = the left trackpad moves you too when the left thumbstick is not touched" );
 static CVAR_DEFINE_AUTO( vr_index_sprint, "0", FCVAR_ARCHIVE, "Valve Index: what sprints. 0 = a click of the left thumbstick, 1 = pushing the left thumbstick all the way forward, 2 = a click of the left trackpad, 3 = nothing" );
 static CVAR_DEFINE_AUTO( vr_index_sprint_push, "0.98", FCVAR_ARCHIVE, "Valve Index: how far forward the left thumbstick has to be pushed to sprint when vr_index_sprint is 1 (0.5..1)" );
+static CVAR_DEFINE_AUTO( vr_haptic_strength, "1", FCVAR_ARCHIVE, "controller vibration: 0 = off, 1 = normal, up to 2 = longer and stronger" );
 static CVAR_DEFINE_AUTO( vr_index_grip, "0.4", FCVAR_ARCHIVE, "Valve Index: how far the grip has to be squeezed to count (0.1..1). It lets go a little below that" );
 static CVAR_DEFINE_AUTO( vr_index_a_grip, "0", FCVAR_ARCHIVE, "Valve Index: 1 = the A button (SteamVR calls it the grip button) counts as a grip squeeze, and not as A. For a controller where squeezing the grip only shows up as that button" );
 
@@ -253,6 +254,7 @@ static void VR_InputInfo_f( void )
 void VR_InputInitCvars( void )
 {
 	gEngfuncs.Cvar_RegisterVariable( &vr_input_debug );
+	gEngfuncs.Cvar_RegisterVariable( &vr_haptic_strength );
 	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_stick );
 	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_trigger );
 	gEngfuncs.Cvar_RegisterVariable( &vr_in_axis_grip );
@@ -313,11 +315,17 @@ void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_
 	if( !sys )
 		return;
 
-	// short vibrations the engine asks for with the cvar vr_in_haptic: 100 * hand (0 left, 1 right) + number of pulses
+	// vibrations asked for with the cvar vr_in_haptic: 100 * hand (0 left, 1 right, 2 both) + number of pulses. vr_in_haptic_len
+	// (600 .. 3999) says how strong. One SteamVR pulse lasts less than 4 thousandths of a second and can hardly be felt, so each
+	// pulse asked for here is a short buzz: the controller is pulsed again every frame until its time is over
 	{
 		static cvar_t *req;
 		static int pending, pulse_hand;
-		static double next_pulse;
+		static double next_pulse, buzz_until[2];
+		static int buzz_power[2];
+		double now = gp_host ? gp_host->realtime : 0.0;
+		float amount = bound( 0.0f, vr_haptic_strength.value, 2.0f );
+		int h;
 
 		if( !req ) req = gEngfuncs.pfnGetCvarPointer( "vr_in_haptic" );
 
@@ -335,22 +343,40 @@ void VR_InputPoll( float head_yaw_relative, float head_pitch, qboolean physical_
 			next_pulse = 0.0;
 		}
 
-		if( pending > 0 && gp_cl && gp_cl->time >= next_pulse )
+		if( pending > 0 && now >= next_pulse )
 		{
 			static cvar_t *lenvar;
-			int len = 1800, h;
+			float len = 1800.0f;
+			double dur;
+			int power;
 
 			if( !lenvar ) lenvar = gEngfuncs.pfnGetCvarPointer( "vr_in_haptic_len" );
-			if( lenvar ) len = bound( 100, (int)lenvar->value, 3999 );
+			if( lenvar ) len = bound( 100.0f, lenvar->value, 3999.0f );
+
+			dur = bound( 0.025, len * 0.000035, 0.14 ) * amount;	// 30 .. 140 ms
+			power = (int)bound( 0.0f, ( 1800.0f + len * 0.6f ) * amount, 3999.0f );
 
 			for( h = 0; h < 2; h++ )
 			{
-				if(( pulse_hand == 2 || pulse_hand == h ) && vr_devices[h] != VR_DEVICE_INVALID )
-					sys->TriggerHapticPulse( vr_devices[h], 0, (unsigned short)len );
+				if( pulse_hand != 2 && pulse_hand != h )
+					continue;
+
+				// a weaker one does not cut a stronger one short
+				if( now >= buzz_until[h] )
+					buzz_power[h] = power;
+				else buzz_power[h] = Q_max( buzz_power[h], power );
+
+				buzz_until[h] = Q_max( buzz_until[h], now + dur );
 			}
 
 			pending--;
-			next_pulse = gp_cl->time + 0.16;
+			next_pulse = now + 0.2;
+		}
+
+		for( h = 0; h < 2; h++ )
+		{
+			if( now < buzz_until[h] && buzz_power[h] > 0 && vr_devices[h] != VR_DEVICE_INVALID )
+				sys->TriggerHapticPulse( vr_devices[h], 0, (unsigned short)buzz_power[h] );
 		}
 	}
 

@@ -1047,6 +1047,11 @@ TEMPENTITY *R_TempModel( const vec3_t pos, const vec3_t dir, const vec3_t angles
 	if(( pmodel = CL_ModelHandle( modelIndex )) == NULL )
 		return NULL;
 
+	// VR: a shotgun or rifle worked by hand: the case comes out when YOU work the pump or bolt, not by itself after the shot. It is
+	// still made (the game's client may use what it gets back) but is over before it is ever drawn
+	if( Cvar_VariableInteger( "vr_in_nogame" ) && Q_stristr( pmodel->name, "shell.mdl" ) && VectorDistance( pos, cl.simorg ) < 100.0f )
+		life = -1.0f;
+
 	pTemp = CL_TempEntAlloc( pos, pmodel );
 	if( !pTemp ) return NULL;
 

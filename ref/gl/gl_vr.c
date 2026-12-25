@@ -948,6 +948,7 @@ static qboolean vr_pose_axes_ok;	// the weapon can be drawn straight from its ax
 // axes of the weapon in hand, from the last pose
 static qboolean vr_pose_valid;
 static vec3_t vr_pose_f, vr_pose_l, vr_pose_u;
+static vec3_t vr_pose_org;	// the weapon origin of that pose
 static qboolean vr_dump_bones_done;
 static char vr_dump_bones_model[4][64];
 static int vr_dump_bones_n;
@@ -1370,6 +1371,13 @@ qboolean VR_TwoHandActive( void )
 	return VR_TwoHandBasis( f, l, u );
 }
 
+static qboolean vr_kick_pass;	// the pose asked for is the one that is drawn: the recoil kick is in it (not in the aim or the collider)
+
+void VR_SetKickPass( qboolean on )
+{
+	vr_kick_pass = on;
+}
+
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
 {
 	float xy, pitch, yaw, roll;
@@ -1428,12 +1436,29 @@ qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
 		VR_RotateAxis( bu, bf, rolloff );
 	}
 
+	// a shot of the shotgun or the rifle: the muzzle jumps up around your hand and the gun comes back a little
+	float kick_back = 0.0f, kick_pitch = 0.0f;
+
+	if( vr_kick_pass && VR_ReloadKick( &kick_back, &kick_pitch ))
+	{
+		float c = cos( DEG2RAD( kick_pitch )), s = sin( DEG2RAD( kick_pitch ));
+		vec3_t f0, u0;
+
+		VectorCopy( bf, f0 );
+		VectorCopy( bu, u0 );
+		VectorScale( f0, c, bf );
+		VectorMA( bf, s, u0, bf );
+		VectorScale( u0, c, bu );
+		VectorMA( bu, -s, f0, bu );
+	}
+
 	// the grip offsets are in the weapon's own frame, so yaw / pitch / roll turn the weapon around the spot you
 	// hold it, not around the model's origin (that swung it away from the hand when the angle was large)
 	VectorCopy( vr.hand[1].pos, origin );
 	VectorMA( origin, -gx, bf, origin );
 	VectorMA( origin, -gy, bl, origin );
 	VectorMA( origin, -gz, bu, origin );
+	VectorMA( origin, -kick_back, bf, origin );
 
 	// the weapon cannot go through walls: when its front would be inside one, it is pushed back along its own axis.
 	// Only what you see moves, the aim still comes from the controller, so shots go where you point
@@ -1482,6 +1507,7 @@ qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
 	VectorCopy( bf, vr_pose_f );
 	VectorCopy( bl, vr_pose_l );
 	VectorCopy( bu, vr_pose_u );
+	VectorCopy( origin, vr_pose_org );
 	vr_pose_valid = true;
 	vr_pose_axes_ok = vr_vm_rot_local.value && !vr_vm_flip_roll.value;
 
@@ -1945,24 +1971,33 @@ void VR_ViewModelCutFollow( int side, qboolean valid, const vec3_t wrist, const 
 }
 
 // The weapon model has an arm of its own for the left hand (it shows while the left hand grips the weapon). Its parts behind this
-// plane, which sits on the left controller, are not drawn. Returns false when no cut is wanted.
+// plane are not drawn. The hand is part of the weapon, so the plane is too: it sits at the grip point of the gun (vr_rl_grip_x/y/z,
+// moved along with the pump) and is turned by the gun. On the left controller it went round the hand with your wrist and cut into it.
+// Returns false when no cut is wanted.
 qboolean VR_GripCutPlane( vec3_t n, vec3_t c )
 {
-	float cp, cy;
-	vec3_t t;
+	float cp, cy, off[3];
+	vec3_t t, grip;
 
 	if( vr_grip_cut.value <= 0.0f || !vr.hand[0].valid || !VR_TwoHandActive( ))
 		return false;
 
+	if( !vr_pose_valid || !VR_ReloadGripOffset( off ))
+		return false;
+
+	VectorMA( vr_pose_org, off[0], vr_pose_f, grip );
+	VectorMA( grip, off[1], vr_pose_l, grip );
+	VectorMA( grip, off[2], vr_pose_u, grip );
+
 	cp = DEG2RAD( vr_grip_cut_pitch.value );
 	cy = DEG2RAD( vr_grip_cut_yaw.value );
 
-	VectorScale( vr.hand[0].fwd, cos( cy ), t );
-	VectorMA( t, sin( cy ), vr.hand[0].left, t );
+	VectorScale( vr_pose_f, cos( cy ), t );
+	VectorMA( t, sin( cy ), vr_pose_l, t );
 	VectorScale( t, cos( cp ), n );
-	VectorMA( n, sin( cp ), vr.hand[0].up, n );
+	VectorMA( n, sin( cp ), vr_pose_u, n );
 	VectorNormalize( n );
-	VectorMA( vr.hand[0].pos, -vr_grip_cut.value, n, c );
+	VectorMA( grip, -vr_grip_cut.value, n, c );
 	return true;
 }
 
