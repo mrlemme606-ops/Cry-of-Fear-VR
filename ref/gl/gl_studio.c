@@ -216,6 +216,9 @@ static qboolean r_vr_viewmodel;	// the weapon is being drawn at the VR hand
 static cl_entity_t vr_lhand_ent;	// the universal left hand
 static cl_entity_t vr_shell_ent;	// the shotgun shell in the left hand (manual reload)
 static float r_vr_shell_len;	// how long the cartridge being drawn really is, in units (0 = go by the model's name)
+static const vr_itemdraw_t *r_vr_item;	// a dropped or held magazine / round being drawn
+static CVAR_DEFINE_AUTO( vr_cut_cap, "1", FCVAR_ARCHIVE, "close the cut-off arm with a cap made from the outline of the cut" );
+static CVAR_DEFINE_AUTO( vr_rl_round_flip, "0", FCVAR_ARCHIVE, "1 = loose and loaded rounds point the other way" );
 static float r_vr_shell_scale;
 float r_sky_scale;		// > 0 while a sky model is drawn: shrinks it to fit the far clip plane
 static float r_vr_lscale;		// > 0: size of the left hand when it is drawn from the weapon model
@@ -232,6 +235,8 @@ R_StudioInit
 */
 void R_StudioInit( void )
 {
+	gEngfuncs.Cvar_RegisterVariable( &vr_cut_cap );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_round_flip );
 
 #if XASH_PSVITA
 	// don't do the same array-building work twice since that's what our FFP shim does anyway
@@ -624,16 +629,18 @@ static qboolean R_VRIsShellModel( const model_t *mod )
 ===============
 R_VRShellFit
 
-The game's shell models are drawn far bigger than a cartridge is. This measures the model (the longest side of its mesh) and returns
-the factor that makes it as long as the real one: length units (1 unit = 1 inch).
+The game's shell models are drawn far bigger than a cartridge is. This measures the model in its rest pose (the two points of its
+mesh that are furthest apart) and returns the factor that makes it as long as the real one: length units (1 unit = 1 inch).
+dir (when asked for) is the way the model points, in its own space.
 ===============
 */
-static float R_VRShellFit( model_t *mod, float length )
+static float R_VRShellFit( model_t *mod, float length, vec3_t dir )
 {
-	static struct { const model_t *mod; char name[64]; float size; } seen[8];
+	static struct { const model_t *mod; char name[64]; float size; vec3_t dir; } seen[8];
 	static int count;
 	studiohdr_t *hdr;
 	float size = 0.0f;
+	vec3_t long_way = { 1.0f, 0.0f, 0.0f };
 	int i;
 
 	if( length <= 0.0f )
@@ -642,54 +649,154 @@ static float R_VRShellFit( model_t *mod, float length )
 	for( i = 0; i < count && !size; i++ )
 	{
 		if( seen[i].mod == mod && !Q_strcmp( seen[i].name, mod->name ))
+		{
 			size = seen[i].size;
+			VectorCopy( seen[i].dir, long_way );
+		}
 	}
 
 	if( !size )
 	{
+		static matrix3x4 bm[MAXSTUDIOBONES];
+		static vec3_t pts[1024];
+
 		hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
 
 		if( !hdr || hdr->numbodyparts <= 0 )
 			return 1.0f;
 
+		mstudiobone_t *bone = (mstudiobone_t *)((byte *)hdr + hdr->boneindex);
 		mstudiobodyparts_t *bp = (mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex);
 		mstudiomodel_t *sm = (mstudiomodel_t *)((byte *)hdr + bp->modelindex);
 		const vec3_t *verts = (const vec3_t *)((byte *)hdr + sm->vertindex);
-		const byte *bone = (const byte *)hdr + sm->vertinfoindex;
+		const byte *vb = (const byte *)hdr + sm->vertinfoindex;
+		int n = Q_min( sm->numverts, 1024 );
 
-		// vertices are kept in the space of their bone: measure each bone's part, take the longest
-		for( int b = 0; b < hdr->numbones; b++ )
+		for( int b = 0; b < hdr->numbones && b < MAXSTUDIOBONES; b++ )
 		{
-			vec3_t lo = { 1e9f, 1e9f, 1e9f }, hi = { -1e9f, -1e9f, -1e9f };
+			matrix3x4 local;
+			vec4_t q;
 
-			for( int v = 0; v < sm->numverts; v++ )
+			AngleQuaternion( &bone[b].value[3], q, true );
+			Matrix3x4_FromOriginQuat( local, q, bone[b].value );
+
+			if( bone[b].parent >= 0 && bone[b].parent < b )
+				Matrix3x4_ConcatTransforms( bm[b], bm[bone[b].parent], local );
+			else Matrix3x4_Copy( bm[b], local );
+		}
+
+		for( int v = 0; v < n; v++ )
+			Matrix3x4_VectorTransform( bm[vb[v] < hdr->numbones ? vb[v] : 0], verts[v], pts[v] );
+
+		for( int u = 0; u < n; u++ )
+		{
+			for( int v = u + 1; v < n; v++ )
 			{
-				if( bone[v] != b )
-					continue;
+				vec3_t d;
+				float l;
 
-				for( int k = 0; k < 3; k++ )
+				VectorSubtract( pts[v], pts[u], d );
+				l = DotProduct( d, d );
+
+				if( l > size )
 				{
-					lo[k] = Q_min( lo[k], verts[v][k] );
-					hi[k] = Q_max( hi[k], verts[v][k] );
+					size = l;
+					VectorCopy( d, long_way );
 				}
 			}
-
-			for( int k = 0; k < 3; k++ )
-				size = Q_max( size, hi[k] - lo[k] );
 		}
+
+		size = sqrt( size );
 
 		if( size < 0.01f )
 			return 1.0f;
+
+		VectorScale( long_way, 1.0f / size, long_way );
+
+		// the same end forward every time
+		if( long_way[0] + long_way[1] * 0.5f + long_way[2] * 0.25f < 0.0f )
+			VectorNegate( long_way, long_way );
 
 		if( count < 8 )
 		{
 			seen[count].mod = mod;
 			Q_strncpy( seen[count].name, mod->name, sizeof( seen[0].name ));
+			VectorCopy( long_way, seen[count].dir );
 			seen[count++].size = size;
 		}
 	}
 
+	if( dir )
+		VectorCopy( long_way, dir );
+
 	return bound( 0.01f, length / size, 10.0f );
+}
+
+/*
+===============
+R_VRItemMatrix
+
+A magazine keeps the axes of the gun it came from. A round is turned so that its long side lies along axes[0].
+===============
+*/
+static void R_VRItemMatrix( cl_entity_t *e, const vr_itemdraw_t *it )
+{
+	vec3_t x, y, z;
+	float scale = it->scale > 0.0f ? it->scale : 1.0f;
+
+	if( it->bones[0] )
+	{
+		VectorCopy( it->axes[0], x );
+		VectorCopy( it->axes[1], y );
+		VectorCopy( it->axes[2], z );
+	}
+	else
+	{
+		vec3_t a, b, c, f, l, u;
+		float d;
+
+		scale *= R_VRShellFit( e->model, it->length, a );
+
+		if( vr_rl_round_flip.value )
+			VectorNegate( a, a );
+
+		// a frame around the model's long side, and the same around the way it has to point
+		VectorSet( b, 0.0f, 0.0f, 0.0f );
+		b[fabs( a[1] ) < 0.9f ? 1 : 2] = 1.0f;
+		d = DotProduct( a, b );
+		VectorMA( b, -d, a, b );
+		VectorNormalize( b );
+		CrossProduct( a, b, c );
+
+		VectorCopy( it->axes[0], f );
+		VectorNormalize( f );
+		VectorCopy( it->axes[1], l );
+		d = DotProduct( f, l );
+		VectorMA( l, -d, f, l );
+		VectorNormalize( l );
+		CrossProduct( f, l, u );
+
+		for( int k = 0; k < 3; k++ )
+		{
+			x[k] = f[k] * a[0] + l[k] * b[0] + u[k] * c[0];
+			y[k] = f[k] * a[1] + l[k] * b[1] + u[k] * c[1];
+			z[k] = f[k] * a[2] + l[k] * b[2] + u[k] * c[2];
+		}
+	}
+
+	for( int k = 0; k < 3; k++ )
+	{
+		g_studio.rotationmatrix[k][0] = x[k] * scale;
+		g_studio.rotationmatrix[k][1] = y[k] * scale;
+		g_studio.rotationmatrix[k][2] = z[k] * scale;
+		g_studio.rotationmatrix[k][3] = it->origin[k];
+	}
+
+	if( it->mirror )
+	{
+		for( int k = 0; k < 3; k++ )
+			g_studio.rotationmatrix[k][1] = -g_studio.rotationmatrix[k][1];
+	}
 }
 
 static void R_StudioSetUpTransform( cl_entity_t *e )
@@ -721,9 +828,16 @@ static void R_StudioSetUpTransform( cl_entity_t *e )
 		else if( r_sky_scale > 0.0f )
 			scale = r_sky_scale;
 
+		// a magazine or a loose round has its own matrix
+		if( r_vr_item && e == &vr_shell_ent )
+		{
+			R_VRItemMatrix( e, r_vr_item );
+			return;
+		}
+
 		// cartridges, ours and the ones the game throws out itself
 		if( R_VRIsShellModel( e->model ) && VR_IsActive( ))
-			scale *= R_VRShellFit( e->model, e == &vr_shell_ent ? r_vr_shell_len : 0.0f );
+			scale *= R_VRShellFit( e->model, e == &vr_shell_ent ? r_vr_shell_len : 0.0f, NULL );
 
 		Matrix3x4_CreateFromEntity( g_studio.rotationmatrix, angles, origin, scale );
 
@@ -2240,15 +2354,175 @@ The manual reload system moves the slide / bolt of the weapon in your hand by ha
 shifted after they were set up, together with everything attached to them.
 ===============
 */
+// the middle of the mesh of some bones, as they are now
+static qboolean R_VRVertCentre( const char *list, vec3_t out )
+{
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	int count = 0;
+
+	VectorClear( out );
+
+	for( int i = 0; i < m_pStudioHeader->numbodyparts; i++ )
+	{
+		mstudiobodyparts_t *bp = (mstudiobodyparts_t *)((byte *)m_pStudioHeader + m_pStudioHeader->bodypartindex) + i;
+		mstudiomodel_t *sm = (mstudiomodel_t *)((byte *)m_pStudioHeader + bp->modelindex);
+		const vec3_t *verts = (const vec3_t *)((byte *)m_pStudioHeader + sm->vertindex);
+		const byte *vb = (const byte *)m_pStudioHeader + sm->vertinfoindex;
+
+		for( int v = 0; v < sm->numverts; v++ )
+		{
+			vec3_t p;
+
+			if( list && !VR_ReloadNameInList( list, bones[vb[v]].name ))
+				continue;
+
+			Matrix3x4_VectorTransform( g_studio.bonestransform[vb[v]], verts[v], p );
+			VectorAdd( out, p, out );
+			count++;
+		}
+	}
+
+	if( !count )
+		return false;
+
+	VectorScale( out, 1.0f / count, out );
+	return true;
+}
+
+static void R_VRShiftBones( const vec3_t shift )
+{
+	for( int b = 0; b < m_pStudioHeader->numbones; b++ )
+	{
+		for( int k = 0; k < 3; k++ )
+		{
+			g_studio.bonestransform[b][k][3] += shift[k];
+			g_studio.lighttransform[b][k][3] += shift[k];
+		}
+	}
+}
+
+// turn one bone by deg degrees around the model's X axis (the barrel's) through pivot
+// is the model drawn mirrored? then a turn about one of its axes goes the other way in the world
+static qboolean R_VRMatrixMirrored( void )
+{
+	const float (*m)[4] = (const float (*)[4])g_studio.rotationmatrix;
+
+	return m[0][0] * ( m[1][1] * m[2][2] - m[1][2] * m[2][1] )
+		- m[0][1] * ( m[1][0] * m[2][2] - m[1][2] * m[2][0] )
+		+ m[0][2] * ( m[1][0] * m[2][1] - m[1][1] * m[2][0] ) < 0.0f;
+}
+
+static void R_VRTurnBone( int b, const vec3_t pivot, float deg )
+{
+	vec3_t ax = { g_studio.rotationmatrix[0][0], g_studio.rotationmatrix[1][0], g_studio.rotationmatrix[2][0] };
+	float a = DEG2RAD( R_VRMatrixMirrored() ? deg : -deg ), c = cos( a ), sn = sin( a ), t = 1.0f - c, R[3][3];
+
+	if( VectorNormalizeLength( ax ) < 0.0001f )
+		return;
+
+	R[0][0] = t * ax[0] * ax[0] + c;		R[0][1] = t * ax[0] * ax[1] - sn * ax[2];	R[0][2] = t * ax[0] * ax[2] + sn * ax[1];
+	R[1][0] = t * ax[0] * ax[1] + sn * ax[2];	R[1][1] = t * ax[1] * ax[1] + c;		R[1][2] = t * ax[1] * ax[2] - sn * ax[0];
+	R[2][0] = t * ax[0] * ax[2] - sn * ax[1];	R[2][1] = t * ax[1] * ax[2] + sn * ax[0];	R[2][2] = t * ax[2] * ax[2] + c;
+
+	for( int m = 0; m < 2; m++ )
+	{
+		float (*bt)[4] = m ? g_studio.lighttransform[b] : g_studio.bonestransform[b];
+		float na[3][3], nt[3], d[3];
+
+		for( int r = 0; r < 3; r++ )
+			for( int cc = 0; cc < 3; cc++ )
+				na[r][cc] = R[r][0] * bt[0][cc] + R[r][1] * bt[1][cc] + R[r][2] * bt[2][cc];
+
+		for( int r = 0; r < 3; r++ )
+			d[r] = bt[r][3] - pivot[r];
+
+		for( int r = 0; r < 3; r++ )
+			nt[r] = R[r][0] * d[0] + R[r][1] * d[1] + R[r][2] * d[2] + pivot[r];
+
+		for( int r = 0; r < 3; r++ )
+		{
+			for( int cc = 0; cc < 3; cc++ )
+				bt[r][cc] = na[r][cc];
+
+			bt[r][3] = nt[r];
+		}
+	}
+}
+
+// the dual wield's pistols: a slide held open. side 0 = left, 1 = right
+static void R_VRDualBones( int side )
+{
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	byte moved[MAXSTUDIOBONES] = { 0 };
+
+	for( int b = 0; b < m_pStudioHeader->numbones && b < MAXSTUDIOBONES; b++ )
+	{
+		float back = 0.0f;
+		vec3_t off, woff;
+
+		if( bones[b].parent >= 0 && bones[b].parent < b && moved[bones[b].parent] )
+			back = moved[bones[b].parent] * 0.1f;
+		else if( !VR_DualSlideBack( side, bones[b].name, &back ))
+			continue;
+
+		moved[b] = (byte)bound( 1.0f, back * 10.0f, 255.0f );
+		VectorSet( off, -back, 0.0f, 0.0f );
+		Matrix3x4_VectorRotate( g_studio.rotationmatrix, off, woff );
+
+		for( int k = 0; k < 3; k++ )
+		{
+			g_studio.bonestransform[b][k][3] += woff[k];
+			g_studio.lighttransform[b][k][3] += woff[k];
+		}
+	}
+}
+
 static void R_VRAdjustBones( void )
 {
 	mstudiobone_t *pbones;
 	float off[3], woff[3], rot = 0.0f;
 	int bolt = -1;
 
+	// a loose magazine or round: its middle goes where it is wanted, however it is turned
+	if( r_vr_item && RI.currententity == &vr_shell_ent )
+	{
+		vec3_t mid, shift;
+
+		if( R_VRVertCentre( r_vr_item->bones[0] ? r_vr_item->bones : NULL, mid ))
+		{
+			VectorSubtract( r_vr_item->origin, mid, shift );
+			R_VRShiftBones( shift );
+		}
+
+		return;
+	}
+
+	// the hand that slides a magazine along its rail: moved so that its magazine would sit on it
+	if( r_vr_viewmodel && RI.currententity == &vr_lhand_ent )
+	{
+		vec3_t at, mid, shift = { 0, 0, 0 };
+		const char *list;
+
+		if( VR_ReloadSeat( at, &list ) && R_VRVertCentre( list, mid ))
+		{
+			VectorSubtract( at, mid, shift );
+			R_VRShiftBones( shift );
+		}
+
+		VR_SetSeatShift( shift );	// the cut of the arm goes along
+		return;
+	}
+
+	if( r_dual_self )
+	{
+		R_VRDualBones( 0 );
+		return;
+	}
+
 	if( !r_vr_viewmodel || RI.currententity != tr.viewent )
 		return;
 
+	R_VRDualBones( 1 );
 	VR_CenterFinish();
 
 	// the collider is only ever fitted to the weapon at rest: a mesh caught in the middle of a draw, a reload or a shot gives a box
@@ -2279,8 +2553,17 @@ static void R_VRAdjustBones( void )
 			gEngfuncs.Con_Printf( "  animation %d '%s' (%d frames)\n", i, ds[i].label, ds[i].numframes );
 	}
 
+	float spin = 0.0f;
+	qboolean spins = VR_ReloadSpin( &spin );
+
 	if( !VR_ReloadBoltOffset( off, &rot ))
-		return;
+	{
+		if( !spins )
+			return;
+
+		VectorClear( off );
+		rot = 0.0f;
+	}
 
 	pbones = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
 
@@ -2316,7 +2599,7 @@ static void R_VRAdjustBones( void )
 	if( rot != 0.0f && bolt >= 0 )
 	{
 		vec3_t ax = { g_studio.rotationmatrix[0][0], g_studio.rotationmatrix[1][0], g_studio.rotationmatrix[2][0] };
-		float len = sqrt( DotProduct( ax, ax )), a = DEG2RAD( -rot ), c, sn, t;
+		float len = sqrt( DotProduct( ax, ax )), a = DEG2RAD( R_VRMatrixMirrored() ? rot : -rot ), c, sn, t;
 
 		if( len > 0.0001f )
 		{
@@ -2389,6 +2672,29 @@ static void R_VRAdjustBones( void )
 			g_studio.lighttransform[b][k][3] += woff[k];
 		}
 	}
+
+	if( spins )
+	{
+		const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+		byte under[MAXSTUDIOBONES] = { 0 };
+		vec3_t pivot = { 0, 0, 0 };
+
+		for( int b = 0; b < m_pStudioHeader->numbones && b < MAXSTUDIOBONES; b++ )
+		{
+			if( !Q_stricmp( bones[b].name, "rev_cylinder" ))
+			{
+				for( int k = 0; k < 3; k++ )
+					pivot[k] = g_studio.bonestransform[b][k][3];
+
+				under[b] = 1;
+			}
+			else if( bones[b].parent >= 0 && bones[b].parent < b )
+				under[b] = under[bones[b].parent];
+
+			if( under[b] )
+				R_VRTurnBone( b, pivot, spin );
+		}
+	}
 }
 
 /*
@@ -2397,6 +2703,279 @@ R_StudioDrawPoints
 
 ===============
 */
+/*
+===============
+The cap of a cut arm
+
+Where the arm is cut off, the mesh is open and you can look into the hand. The outline of that hole is worked out from the mesh
+itself: where its triangles cross the cut plane, or the edges next to triangles that were left out. The hole is filled with a fan
+from the middle of the outline to every piece of it, wearing the texture and the light of the mesh right there.
+===============
+*/
+#define VR_CAP_MAX	384
+
+static struct vr_capseg_s
+{
+	vec3_t	p[2];
+	float	uv[2][2];
+	byte	col[2][3];
+	short	skin;		// the skin of the mesh it belongs to
+	byte	side;		// 0 = right arm, 1 = left arm
+} vr_caps[VR_CAP_MAX];
+static int vr_ncaps;
+static byte vr_cutvert[MAXSTUDIOVERTS];	// this vertex is hidden by an arm cut (not because its bone is hidden)
+
+typedef struct
+{
+	vec3_t	pos;
+	float	uv[2];
+	float	col[3];
+	float	d;
+	int	vert;
+} vr_capvert_t;
+
+static void R_VRCapAdd( const vr_capvert_t *a, const vr_capvert_t *b, int skin, int side )
+{
+	struct vr_capseg_s *s;
+
+	if( vr_ncaps >= VR_CAP_MAX )
+		return;
+
+	s = &vr_caps[vr_ncaps++];
+	VectorCopy( a->pos, s->p[0] );
+	VectorCopy( b->pos, s->p[1] );
+
+	for( int k = 0; k < 2; k++ )
+	{
+		const vr_capvert_t *v = k ? b : a;
+
+		s->uv[k][0] = v->uv[0];
+		s->uv[k][1] = v->uv[1];
+
+		for( int c = 0; c < 3; c++ )
+			s->col[k][c] = (byte)bound( 0.0f, v->col[c], 255.0f );
+	}
+
+	s->skin = skin;
+	s->side = side;
+}
+
+// one triangle of an arm mesh: does it cross the outline of a cut?
+static void R_VRCapTriangle( vr_capvert_t *tri, const float *plane, int skin, const byte *pvertbone, const mstudiobone_t *bones )
+{
+	vr_capvert_t cross[2];
+	int n = 0, side;
+
+	side = !Q_strnicmp( bones[pvertbone[tri[0].vert]].name, "l_", 2 ) ? 1 : 0;
+
+	// left out by a vertex cut: an edge whose two ends stay is on the outline
+	if( g_studio.vr_filter )
+	{
+		int ncut = 0, nhid = 0;
+
+		for( int k = 0; k < 3; k++ )
+		{
+			ncut += vr_cutvert[tri[k].vert];
+			nhid += g_studio.vr_hidden[tri[k].vert];
+		}
+
+		if( nhid )
+		{
+			if( ncut == 1 && nhid == 1 )
+			{
+				for( int k = 0; k < 3; k++ )
+				{
+					if( vr_cutvert[tri[k].vert] )
+						R_VRCapAdd( &tri[( k + 1 ) % 3], &tri[( k + 2 ) % 3], skin, side );
+				}
+			}
+
+			return;
+		}
+	}
+
+	if( !plane )
+		return;
+
+	for( int k = 0; k < 3; k++ )
+		tri[k].d = tri[k].pos[0] * plane[0] + tri[k].pos[1] * plane[1] + tri[k].pos[2] * plane[2] + plane[3];
+
+	for( int k = 0; k < 3 && n < 2; k++ )
+	{
+		const vr_capvert_t *a = &tri[k], *b = &tri[( k + 1 ) % 3];
+		float f;
+
+		if(( a->d >= 0.0f ) == ( b->d >= 0.0f ))
+			continue;
+
+		f = a->d / ( a->d - b->d );
+
+		for( int i = 0; i < 3; i++ )
+		{
+			cross[n].pos[i] = a->pos[i] + ( b->pos[i] - a->pos[i] ) * f;
+			cross[n].col[i] = a->col[i] + ( b->col[i] - a->col[i] ) * f;
+		}
+
+		cross[n].uv[0] = a->uv[0] + ( b->uv[0] - a->uv[0] ) * f;
+		cross[n].uv[1] = a->uv[1] + ( b->uv[1] - a->uv[1] ) * f;
+		n++;
+	}
+
+	if( n == 2 )
+		R_VRCapAdd( &cross[0], &cross[1], skin, side );
+}
+
+static void R_VRCapMesh( short *ptricmds, vec3_t *pstudionorms, float s, float t, int skin, const float *plane )
+{
+	const byte *pvertbone = (const byte *)m_pStudioHeader + m_pSubModel->vertinfoindex;
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	int i;
+
+	if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_UV_COORDS | STUDIO_NF_ADDITIVE ))
+		return;
+
+	while(( i = *( ptricmds++ )))
+	{
+		qboolean fan = i < 0;
+		vr_capvert_t first, prev[2], cur, tri[3];
+
+		if( i < 0 )
+			i = -i;
+
+		for( int k = 0; k < i; k++, ptricmds += 4 )
+		{
+			rgba_t color;
+
+			cur.vert = ptricmds[0];
+			VectorCopy( g_studio.verts[ptricmds[0]], cur.pos );
+			cur.uv[0] = ptricmds[2] * s;
+			cur.uv[1] = ptricmds[3] * t;
+			R_StudioSetColorArray( ptricmds, pstudionorms, color );
+			cur.col[0] = color[0];
+			cur.col[1] = color[1];
+			cur.col[2] = color[2];
+
+			if( k == 0 )
+				first = cur;
+
+			if( k >= 2 )
+			{
+				tri[0] = fan ? first : prev[0];
+				tri[1] = prev[1];
+				tri[2] = cur;
+				R_VRCapTriangle( tri, plane, skin, pvertbone, bones );
+			}
+
+			prev[0] = prev[1];
+			prev[1] = cur;
+		}
+	}
+}
+
+static void R_VRCapDraw( void )
+{
+	if( !vr_ncaps )
+		return;
+
+	pglDisable( GL_CLIP_PLANE0 );
+	GL_Cull( GL_NONE );
+
+	for( int side = 0; side < 2; side++ )
+	{
+		vec3_t mid = { 0, 0, 0 };
+		int count = 0, order[16], norder = 0;
+		float radius[16];
+
+		for( int i = 0; i < vr_ncaps; i++ )
+		{
+			if( vr_caps[i].side != side )
+				continue;
+
+			VectorAdd( mid, vr_caps[i].p[0], mid );
+			VectorAdd( mid, vr_caps[i].p[1], mid );
+			count += 2;
+		}
+
+		if( count < 6 )
+			continue;
+
+		VectorScale( mid, 1.0f / count, mid );
+
+		// the meshes of the outline, the widest last: the glove lies over whatever is inside it
+		for( int i = 0; i < vr_ncaps; i++ )
+		{
+			int k;
+
+			if( vr_caps[i].side != side )
+				continue;
+
+			for( k = 0; k < norder && order[k] != vr_caps[i].skin; k++ );
+
+			if( k == norder && norder < 16 )
+			{
+				order[norder] = vr_caps[i].skin;
+				radius[norder++] = 0.0f;
+			}
+
+			if( k < norder )
+			{
+				vec3_t d;
+
+				VectorSubtract( vr_caps[i].p[0], mid, d );
+				radius[k] = Q_max( radius[k], VectorLength( d ));
+			}
+		}
+
+		for( int a = 0; a < norder; a++ )
+		{
+			for( int b = a + 1; b < norder; b++ )
+			{
+				if( radius[b] < radius[a] )
+				{
+					float r = radius[a];
+					int o = order[a];
+
+					radius[a] = radius[b];
+					radius[b] = r;
+					order[a] = order[b];
+					order[b] = o;
+				}
+			}
+		}
+
+		for( int k = 0; k < norder; k++ )
+		{
+			R_StudioSetupSkin( m_pStudioHeader, order[k] );
+			pglBegin( GL_TRIANGLES );
+
+			for( int i = 0; i < vr_ncaps; i++ )
+			{
+				const struct vr_capseg_s *c = &vr_caps[i];
+
+				if( c->side != side || c->skin != order[k] )
+					continue;
+
+				// the middle takes the colour from the piece of outline it belongs to, a little darker
+				pglColor4ub( ( c->col[0][0] + c->col[1][0] ) * 2 / 5, ( c->col[0][1] + c->col[1][1] ) * 2 / 5, ( c->col[0][2] + c->col[1][2] ) * 2 / 5, 255 );
+				pglTexCoord2f(( c->uv[0][0] + c->uv[1][0] ) * 0.5f, ( c->uv[0][1] + c->uv[1][1] ) * 0.5f );
+				pglVertex3fv( mid );
+
+				for( int e = 0; e < 2; e++ )
+				{
+					pglColor4ub( c->col[e][0], c->col[e][1], c->col[e][2], 255 );
+					pglTexCoord2f( c->uv[e][0], c->uv[e][1] );
+					pglVertex3fv( c->p[e] );
+				}
+			}
+
+			pglEnd();
+		}
+	}
+
+	GL_Cull( r_cull_flipped ? GL_NONE : GL_FRONT );
+	vr_ncaps = 0;
+}
+
 static void R_StudioDrawPoints( void )
 {
 	float		shellscale = 0.0f;
@@ -2454,8 +3033,14 @@ static void R_StudioDrawPoints( void )
 	g_studio.vr_filter = false;
 
 	qboolean dualdraw = R_StudioIsDualDraw();
+	// is this a drawing with an arm that may be cut off?
+	qboolean vr_capping = vr_cut_cap.value && (( r_vr_viewmodel && ( RI.currententity == tr.viewent || RI.currententity == &vr_lhand_ent )) || dualdraw );
 
-	if(( r_vr_viewmodel && ( RI.currententity == tr.viewent || RI.currententity == &vr_lhand_ent )) || dualdraw )
+	vr_ncaps = 0;
+
+	qboolean itemdraw = r_vr_item && r_vr_item->bones[0] && RI.currententity == &vr_shell_ent;
+
+	if(( r_vr_viewmodel && ( RI.currententity == tr.viewent || RI.currententity == &vr_lhand_ent )) || dualdraw || itemdraw )
 	{
 		byte bonehide[MAXSTUDIOBONES];
 
@@ -2474,7 +3059,17 @@ static void R_StudioDrawPoints( void )
 
 		for( int b = 0; b < nb; b++ )
 		{
-			bonehide[b] = VR_ViewModelBoneHidden( vrbones[b].name );
+			if( itemdraw )
+				bonehide[b] = !VR_ReloadNameInList( r_vr_item->bones, vrbones[b].name );
+			else
+			{
+				bonehide[b] = VR_ViewModelBoneHidden( vrbones[b].name );
+
+				if(( dualdraw && VR_DualMagGone( 0, vrbones[b].name ))
+					|| ( !dualdraw && RI.currententity == tr.viewent && VR_DualMagGone( 1, vrbones[b].name )))
+					bonehide[b] = 1;
+			}
+
 			nhidden += bonehide[b] ? 1 : 0;
 		}
 
@@ -2694,6 +3289,8 @@ static void R_StudioDrawPoints( void )
 			for( int i = 0; i < numverts; i++ )
 			{
 				g_studio.vr_hidden[i] = ( pvertbone[i] < nb && bonehide[pvertbone[i]] );
+				vr_cutvert[i] = 0;
+				byte before = g_studio.vr_hidden[i];
 
 				// the weapon's own left arm, cut at the left controller while the left hand grips the weapon
 				if( grip && !g_studio.vr_hidden[i] && pvertbone[i] < nb && !Q_strnicmp( vrbones[pvertbone[i]].name, "l_", 2 ))
@@ -2736,6 +3333,8 @@ static void R_StudioDrawPoints( void )
 					if( DotProduct( d, dn ) < 0.0f )
 						g_studio.vr_hidden[i] = true;
 				}
+
+				vr_cutvert[i] = g_studio.vr_hidden[i] && !before;
 			}
 		}
 
@@ -2819,7 +3418,7 @@ static void R_StudioDrawPoints( void )
 	// inside. Remember that culling was switched off by this very code, so it is switched back on
 	if( glState.faceCull != GL_NONE || r_cull_flipped )
 	{
-		if( R_AllowFlipViewModel( RI.currententity ) || ( r_dual_self && r_dual_flip ) || ( r_vr_mirror && RI.currententity == tr.viewent ) || ( r_vr_lfist && RI.currententity == &vr_lhand_ent ))
+		if( R_AllowFlipViewModel( RI.currententity ) || ( r_dual_self && r_dual_flip ) || ( r_vr_mirror && RI.currententity == tr.viewent ) || ( r_vr_item && r_vr_item->mirror && RI.currententity == &vr_shell_ent ) || ( r_vr_lfist && RI.currententity == &vr_lhand_ent ))
 		{
 			tr.fFlipViewModel = true;
 			GL_Cull( GL_NONE );
@@ -2883,6 +3482,14 @@ static void R_StudioDrawPoints( void )
 
 		R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
 
+		if( vr_capping && ( vr_mesh_mode == 2 || g_studio.vr_filter ))
+		{
+			float plane[4];
+			qboolean clipped = vr_mesh_mode == 2 && VR_ViewModelClipPlane( plane );
+
+			R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], clipped ? plane : NULL );
+		}
+
 		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED ))
 		{
 			pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
@@ -2901,6 +3508,9 @@ static void R_StudioDrawPoints( void )
 		if( vr_mesh_mode == 2 )
 			VR_ViewModelClip( false );
 	}
+
+	if( vr_capping )
+		R_VRCapDraw();
 }
 
 /*
@@ -3280,6 +3890,10 @@ static void R_StudioClientEvents( void )
 	{
 		// ignore all non-client-side events
 		if( pevent[i].event < EVENT_CLIENT )
+			continue;
+
+		// the shotgun and rifle worked by hand: everything in their shot animation except the flash belongs to the pump / bolt
+		if( e == tr.viewent && VR_ReloadMuteEvents( pseqdesc->label ) && !( pevent[i].event >= 5001 && pevent[i].event <= 5031 && pevent[i].event % 10 == 1 ))
 			continue;
 
 		// muzzle flashes (5001, 5011, 5021, 5031) of an animation left over from a weapon switch
@@ -4648,6 +5262,20 @@ static void R_VRDrawModelAt( const char *name, const vec3_t origin, const vec3_t
 	VectorCopy( angles, vr_shell_ent.curstate.angles );
 	vr_shell_ent.curstate.sequence = 0;
 	vr_shell_ent.curstate.frame = 0.0f;
+
+	if( r_vr_item && r_vr_item->bones[0] )
+	{
+		mstudioseqdesc_t *sd = (mstudioseqdesc_t *)((byte *)hdr + hdr->seqindex);
+
+		for( i = 0; i < hdr->numseq; i++ )
+		{
+			if( VR_IsIdleLabel( sd[i].label ))
+			{
+				vr_shell_ent.curstate.sequence = i;
+				break;
+			}
+		}
+	}
 	vr_shell_ent.curstate.rendermode = kRenderNormal;
 	vr_shell_ent.curstate.renderamt = 255;
 
@@ -4669,17 +5297,41 @@ static void R_VRDrawModelAt( const char *name, const vec3_t origin, const vec3_t
 	tr.blend = saved_blend;
 }
 
-// The shell in the left hand while a shotgun is loaded by hand (gl_vr_reload.c)
-static void R_VRDrawHeldShell( void )
+// A magazine or a loose round (dropped, held, or sliding into a gun): see gl_vr_items.c and gl_vr_reload.c
+static void R_VRDrawItem( const vr_itemdraw_t *it )
 {
-	vec3_t origin, angles;
-	char name[64];
-	float scale = 1.0f;
+	vec3_t angles = { 0.0f, 0.0f, 0.0f };
 
-	if( VR_ReloadShellDraw( origin, angles, &scale, &r_vr_shell_len, name, sizeof( name )))
-		R_VRDrawModelAt( name, origin, angles, scale );
+	if( !it->model[0] )
+		return;
 
-	r_vr_shell_len = 0.0f;
+	r_vr_item = it;
+	R_VRDrawModelAt( it->model, it->origin, angles, 1.0f );
+	r_vr_item = NULL;
+}
+
+static void R_VRDrawItems( void )
+{
+	vr_itemdraw_t it;
+	float nearest = gldepthmin + 0.3f * ( gldepthmax - gldepthmin );
+
+	// in the hands: drawn like the hands, in front of the world
+	for( int i = 0; i < 3; i++ )
+	{
+		if( VR_ReloadExtraDraw( i, &it ))
+			R_VRDrawItem( &it );
+	}
+
+	// on the floor and in the air: part of the world, so a table or a wall in front hides them
+	pglDepthRange( gldepthmin, gldepthmax );
+
+	for( int i = 0; i < VR_MAX_ITEMS; i++ )
+	{
+		if( VR_ItemDraw( i, &it ))
+			R_VRDrawItem( &it );
+	}
+
+	pglDepthRange( gldepthmin, nearest );
 }
 
 // The rounds that were thrown out of the gun (gl_vr_reload.c)
@@ -4714,7 +5366,7 @@ static void R_VRDrawHolsters( void )
 	}
 }
 
-static void R_VRDrawLeftHand( qboolean drop )
+static void R_VRDrawLeftHand( void )
 {
 	vec3_t origin, angles;
 	cl_entity_t *saved_ent = RI.currententity;
@@ -4735,16 +5387,8 @@ static void R_VRDrawLeftHand( qboolean drop )
 	if( VR_ClimbHide())
 		return;
 
-	// a magazine that was let go of and is falling (manual reload): the same drawing, with only the magazine
-	if( drop )
-	{
-		if( !VR_ReloadDropDraw( &rld ))
-			return;
-
-		from_weapon = true;
-	}
 	// the manual reload system may want something else than the idle hand
-	else if( VR_ReloadLeftDraw( &rld ))
+	if( VR_ReloadLeftDraw( &rld ))
 	{
 		if( rld.hide )
 			return;
@@ -4904,8 +5548,6 @@ static void R_VRDrawLeftHand( qboolean drop )
 	RI.currentmodel = saved_model;
 	tr.blend = saved_blend;
 
-	if( drop )
-		VR_ReloadDropEnd();
 }
 
 /*
@@ -5226,12 +5868,10 @@ void R_DrawViewModel( void )
 		// places at once while the gun moved
 		VR_ReloadZoneFlush();
 
-		R_VRDrawLeftHand( false );
-		R_VRDrawLeftHand( true );
-		R_VRDrawHeldShell();
+		R_VRDrawLeftHand();
+		R_VRDrawItems();
 		R_VRDrawHolsters();
 		R_VRDrawCasings();
-		VR_DrawArmCap();
 		g_studio.interpolate = true;
 
 		if( vr_restore_anim )

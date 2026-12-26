@@ -736,22 +736,23 @@ static qboolean S_VRMuted( int ent, int chan, const sfx_t *sfx )
 		&& ( S_VRNameInList( steps->string, sfx->name ) || Q_stristr( sfx->name, "bag_movement" )))
 		return true;
 
-	// a shotgun or rifle worked by hand: the game still plays its own pump and bolt sounds after a shot (from the server, and from
-	// the client as sounds of the world, entity 0). Ours are the ones under weapons_new/, these two folders are the game's
+	if( !on ) on = Cvar_FindVar( "vr_rl_mute_on" );
+	if( !list ) list = Cvar_FindVar( "vr_rl_mute" );
+	if( !own ) own = Cvar_FindVar( "vr_rl_ownsound" );
+
+	// a shotgun or rifle worked by hand: the game's own pump and bolt sounds after a shot never play (from the server, and from the
+	// client as sounds of the world, entity 0). The ones we play ourselves are told apart by name (@seg: and vr_rl_ownsound)
 	{
 		static convar_t *nogame;
 
 		if( !nogame ) nogame = Cvar_FindVar( "vr_in_nogame" );
 
 		if( nogame && nogame->value >= 0.5f && ( ent <= 0 || ent == cl.playernum + 1 || ent == cl.viewentity || ent == snd.entnum )
-			&& Q_strncmp( sfx->name, "@seg:", 5 )
-			&& ( Q_stristr( sfx->name, "weapons/shotgun/pump" ) || Q_stristr( sfx->name, "weapons/rifle/rifle_cock" )))
+			&& ( Q_stristr( sfx->name, "shotgun/pump" ) || Q_stristr( sfx->name, "rifle/rifle_cock" ))
+			&& Q_strncmp( sfx->name, "@seg:", 5 ) && !( own && own->string[0] && Q_stristr( sfx->name, own->string ))
+			&& !( s_vrown[0] && host.realtime < s_vrown_time + 0.3 && !Q_stricmp( sfx->name, s_vrown )))
 			return true;
 	}
-
-	if( !on ) on = Cvar_FindVar( "vr_rl_mute_on" );
-	if( !list ) list = Cvar_FindVar( "vr_rl_mute" );
-	if( !own ) own = Cvar_FindVar( "vr_rl_ownsound" );
 
 	if( !on || !list || on->value < 0.5f )
 		return false;

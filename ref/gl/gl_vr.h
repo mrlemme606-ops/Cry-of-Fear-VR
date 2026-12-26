@@ -123,7 +123,7 @@ qboolean VR_ClearColorWanted( void );
 void VR_ViewModelCutFollow( int side, qboolean valid, const vec3_t wrist, const vec3_t dir );
 qboolean VR_CutFollowWanted( void );
 qboolean VR_CutBoneMatch( int side, const char *bonename );
-void VR_DrawArmCap( void );
+qboolean VR_ViewModelClipPlane( float plane[4] );
 qboolean VR_ViewModelFrozen( void );
 qboolean VR_WantBoneDump( const char *modelname );
 qboolean VR_ViewModelBoneHidden( const char *bonename );
@@ -147,7 +147,58 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 qboolean VR_GetHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up );
 void VR_GetHeadGame( vec3_t pos, float *yaw );
 
+// magazines and loose rounds (gl_vr_items.c)
+#define VR_MAX_ITEMS	24
+enum { VRI_NONE = 0, VRI_MAG, VRI_ROUND };
+
+typedef struct
+{
+	int		type;			// VRI_MAG, VRI_ROUND
+	char		weapon[32];		// whose it is (v_glock ...)
+	char		model[64];		// what is drawn: the weapon's model for a magazine, a shell model for a round
+	char		bones[128];		// magazine: the bones of the weapon model that are the magazine
+	int		rounds, kind;		// rounds in it, and which ammo they are
+	qboolean	unlimited, mirror;
+	float		scale, length;		// draw scale, and for a round its real length in units
+} vr_item_t;
+
+typedef struct
+{
+	char		model[64];
+	char		bones[128];		// only these bones are drawn (empty: the whole model)
+	vec3_t		origin;			// where its middle is
+	vec3_t		axes[3];		// forward, left, up. for a round, forward is the way it points
+	float		scale, length;
+	qboolean	mirror;
+} vr_itemdraw_t;
+
+void VR_ItemsInit( void );
+void VR_ItemsUpdate( void );
+void VR_ItemsClear( qboolean give_back );
+int VR_ItemSpawn( const vr_item_t *it, const vec3_t org, const vec3_t vel, const vec3_t axes[3] );
+void VR_ItemStartSlide( int idx, const vec3_t from, const vec3_t dir, float len );
+void VR_ItemSlideFrame( const vec3_t from, const vec3_t dir );
+int VR_ItemNear( const vec3_t p );
+qboolean VR_ItemTake( int idx, vr_item_t *out );
+void VR_ItemDrawSetup( const vr_item_t *it, const vec3_t org, const vec3_t axes[3], vr_itemdraw_t *out );
+qboolean VR_ItemDraw( int idx, vr_itemdraw_t *out );
+
+// the dual wield's pistols (gl_vr_dual.c)
+qboolean VR_DualManaged( void );
+void VR_DualTick( int buttons, int pressed, const vec3_t head, float head_yaw, int *mask, qboolean *noswing );
+void VR_DualInit( void );
+qboolean VR_DualSlideBack( int side, const char *bonename, float *back );	// is this bone of a dual wield's model a slide held open?
+qboolean VR_DualMagGone( int side, const char *bonename );
+
 // manual reloading (gl_vr_reload.c)
+qboolean VR_ReloadPistolBones( int type, const char **mag, const char **slide, float *travel );
+qboolean VR_ReloadNameInList( const char *list, const char *name );
+void VR_ReloadLandSound( int type, const float *pos );
+qboolean VR_ReloadMuteEvents( const char *label );
+qboolean VR_ReloadSpin( float *deg );
+qboolean VR_ReloadSeat( vec3_t pos, const char **bones );
+qboolean VR_ReloadExtraDraw( int which, vr_itemdraw_t *out );
+void VR_SetSeatShift( const vec3_t shift );
 typedef struct
 {
 	qboolean	hide;		// draw no left hand at all
@@ -217,12 +268,9 @@ void VR_HolsterTick( void );
 qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// the weapon in holster idx, if one is to be drawn
 qboolean VR_HolsterHidesWeapon( void );	// the weapon in the hand is put away (the game would not do it): not drawn
 qboolean VR_ReloadCasingDraw( int idx, vec3_t origin, vec3_t angles, float *scale, float *length, char *model, size_t modelsize );	// a round thrown out of the gun
-qboolean VR_ReloadShellDraw( vec3_t origin, vec3_t angles, float *scale, float *length, char *model, size_t modelsize );	// a shell in the left hand (shotgun)
 qboolean VR_ReloadBoltFollows( const char *bonename );
 qboolean VR_ReloadWantsModelDump( void );	// once per weapon whose bones are guessed: the renderer prints its bones and animations	// this bone (the left arm) moves with the pump
 qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboolean *basis, vec3_t fwd, vec3_t left, vec3_t up, vec3_t pos, qboolean *has_pos );
-qboolean VR_ReloadDropDraw( vr_rl_left_t *d );
-void VR_ReloadDropEnd( void );
 
 // weapon colliders: VR native melee (gl_vr_melee.c)
 extern convar_t vr_hb_x, vr_hb_y, vr_hb_z, vr_hb_sx, vr_hb_sy, vr_hb_sz, vr_hb_pitch, vr_hb_yaw, vr_hb_roll, vr_hb_dmg, vr_hb_melee;

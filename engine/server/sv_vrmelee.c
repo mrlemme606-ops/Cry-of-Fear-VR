@@ -330,3 +330,115 @@ int SV_VRDualState( void )
 	return -1;
 #endif
 }
+
+/*
+=================
+The dual wield (weapon_dualweapon) keeps the two pistols' rounds on the player (offsets 1500 left, 1504 right) and their kinds on the
+weapon (516 left, 512 right: 3 Glock, 7 P345, 19 VP70). Read from the hl.dll of Cry of Fear 1.4, only used on exactly that build
+(SV_VRDualState checks it). side 0 = left, 1 = right
+=================
+*/
+#define CDW_TYPE( w, side )	(*(int *)((w) + ((side) ? 512 : 516 )))
+#define CDW_CLIP( p, side )	(*(int *)((p) + ((side) ? 1504 : 1500 )))
+#define CDW_RVA_AMMOINDEX	0x000DFE60
+#define CDW_RVA_RELOAD_LEFT	0x00034B50
+#define CDW_RVA_RELOAD_RIGHT	0x00034DE0
+
+static qboolean SV_VRDualObjects( byte **player, byte **weapon )
+{
+#if XASH_WIN32 && XASH_X86
+	if( SV_VRDualState() != 1 )
+		return false;
+
+	*player = (byte *)svgame.edicts[1].pvPrivateData;
+	*weapon = *(byte **)( *player + 2379 * 4 );	// CBasePlayer::m_pActiveItem
+	return *weapon != NULL;
+#else
+	return false;
+#endif
+}
+
+static int *SV_VRDualReserve( byte *player, int type )
+{
+#if XASH_WIN32 && XASH_X86
+	typedef int (__cdecl *ammo_index_t)( const char *name );
+	const char *name = type == 3 ? "glock" : ( type == 7 ? "p345" : ( type == 19 ? "vp70" : NULL ));
+	int kind;
+
+	if( !name )
+		return NULL;
+
+	kind = ((ammo_index_t)((byte *)svgame.hInstance + CDW_RVA_AMMOINDEX ))( name );
+	return ( kind > 0 && kind < 32 ) ? (int *)( player + 9536 + 4 * kind ) : NULL;
+#else
+	return NULL;
+#endif
+}
+
+qboolean SV_VRDualInfo( int type[2], int clip[2], int reserve[2] )
+{
+	byte *player, *weapon;
+
+	if( !SV_VRDualObjects( &player, &weapon ))
+		return false;
+
+	for( int side = 0; side < 2; side++ )
+	{
+		int t = CDW_TYPE( weapon, side );
+		int *res = SV_VRDualReserve( player, t );
+
+		type[side] = res ? t : 0;
+		clip[side] = res ? CDW_CLIP( player, side ) : -1;
+		reserve[side] = res ? *res : -1;
+	}
+
+	return true;
+}
+
+// set one side's rounds (clip < 0 = leave them) and move rounds from / to the supply
+void SV_VRDualSet( int side, int clip, int reserve_delta )
+{
+	byte *player, *weapon;
+	int *res;
+
+	if( side < 0 || side > 1 || !SV_VRDualObjects( &player, &weapon ))
+		return;
+
+	res = SV_VRDualReserve( player, CDW_TYPE( weapon, side ));
+
+	if( !res )
+		return;
+
+	if( clip >= 0 )
+		CDW_CLIP( player, side ) = clip;
+
+	*res = Q_max( 0, *res + reserve_delta );
+}
+
+// the game's own reload of a dual pistol (it empties the gun first) is undone: it is done by hand
+void SV_VRDualCancelReload( const int keep_clip[2] )
+{
+#if XASH_WIN32 && XASH_X86
+	byte *player, *weapon, *think;
+
+	if( !SV_VRDualObjects( &player, &weapon ))
+		return;
+
+	think = *(byte **)( weapon + 120 );
+
+	for( int side = 0; side < 2; side++ )
+	{
+		if( think != (byte *)svgame.hInstance + ( side ? CDW_RVA_RELOAD_RIGHT : CDW_RVA_RELOAD_LEFT ))
+			continue;
+
+		*(byte **)( weapon + 120 ) = NULL;
+		*(int *)( weapon + 496 ) = 0;
+		*(float *)( weapon + 460 ) = 0.0f;
+		*(float *)( weapon + 464 ) = 0.0f;
+		*(float *)( weapon + 472 ) = 0.0f;
+
+		if( keep_clip[side] > 0 && CDW_CLIP( player, side ) == 0 )
+			CDW_CLIP( player, side ) = keep_clip[side];
+	}
+#endif
+}

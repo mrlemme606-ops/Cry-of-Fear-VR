@@ -100,6 +100,14 @@ static CVAR_DEFINE_AUTO( vr_in_clip_set, "-1", 0, "(internal) set the rounds in 
 static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_reserve, "-1", 0, "(internal) rounds of its kind that you carry besides the weapon's own clip (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_shell, "0", 0, "(internal) a round was put into the weapon by hand (shell, revolver bullet): one round from your supply goes into the weapon. The value is how many fit" );
+static CVAR_DEFINE_AUTO( vr_in_kind, "-1", 0, "(internal) the kind of ammo of the weapon in the hand" );
+// the dual wield's pistols, left and right: kind of pistol (0 none), rounds in it, rounds carried for it
+static CVAR_DEFINE_AUTO( vr_in_dl_type, "0", 0, "(internal) dual wield" );
+static CVAR_DEFINE_AUTO( vr_in_dr_type, "0", 0, "(internal) dual wield" );
+static CVAR_DEFINE_AUTO( vr_in_dl_clip, "-1", 0, "(internal) dual wield" );
+static CVAR_DEFINE_AUTO( vr_in_dr_clip, "-1", 0, "(internal) dual wield" );
+static CVAR_DEFINE_AUTO( vr_in_dl_res, "-1", 0, "(internal) dual wield" );
+static CVAR_DEFINE_AUTO( vr_in_dr_res, "-1", 0, "(internal) dual wield" );
 static CVAR_DEFINE_AUTO( vr_in_switch, "0", 0, "(internal) counts weapon switches: the renderer drops muzzle flashes right after one" );
 static CVAR_DEFINE_AUTO( vr_in_nogame, "0", 0, "(internal) a weapon that is reloaded by hand: a reload the game starts on its own is cancelled the moment it starts" );
 static CVAR_DEFINE_AUTO( vr_in_hold, "0", 0, "(internal) the weapon must not start anything of its own (an automatic reload when it runs empty): its next attack time is kept in the future" );
@@ -214,6 +222,9 @@ static int vr_qs_sel;
 static vec3_t vr_qs_start;
 extern void IN_VRMeleeInit( void );
 extern int SV_VRDualState( void );
+extern qboolean SV_VRDualInfo( int type[2], int clip[2], int reserve[2] );
+extern void SV_VRDualSet( int side, int clip, int reserve_delta );
+extern void SV_VRDualCancelReload( const int keep_clip[2] );
 extern void IN_VRMeleeFrame( void );
 static int vr_cur_weapon = -1;
 static double vr_clip_edit_time;	// the clip was changed by the manual reload: the drop in rounds that follows is not a shot
@@ -739,6 +750,92 @@ static void IN_VRDualWield_f( void )
 	Cbuf_AddText( va( "inventorydualwield %d %d\n", a, b ));
 }
 
+// ---- the manual reload moves rounds itself: the supply, the weapon in the hand, and the game's own shot timers ----
+
+static void IN_VRGive_f( void )
+{
+	byte *player = NULL;
+	int kind = Q_atoi( Cmd_Argv( 1 )), delta = Q_atoi( Cmd_Argv( 2 ));
+
+	// any weapon in the hand gives access to the player
+	if( kind < 0 || kind >= 32 || !IN_VRActiveWeapon( &player ) || !player )
+		return;
+
+	int *res = (int *)( player + CBP_AMMO + 4 * kind );
+
+	*res = Q_max( 0, *res + delta );
+}
+
+static void IN_VRClip_f( void )
+{
+	byte *player = NULL, *w = IN_VRActiveWeapon( &player );
+
+	if( !w )
+		return;
+
+	int *clip = (int *)( w + CBW_CLIP );
+
+	if( *clip >= 0 )
+	{
+		*clip = Q_max( 0, *clip + Q_atoi( Cmd_Argv( 1 )));
+		vr_clip_edit_time = host.realtime;
+	}
+}
+
+static void IN_VRWeaponReady_f( void )
+{
+	byte *player = NULL, *w = IN_VRActiveWeapon( &player );
+
+	if( !w || !player )
+		return;
+
+	// the game waits for its shot animation, pump and bolt work included (1.66 s on the rifle). Yours is done: so is that
+	*(float *)( player + CBP_NEXT_ATTACK ) = 0.0f;
+	*(float *)( w + CBW_NEXT_PRIMARY ) = 0.0f;
+	*(float *)( w + CBW_NEXT_SECONDARY ) = 0.0f;
+	*(float *)( w + CBW_NEXT_UNK ) = 0.0f;
+	*(float *)( w + CBW_NEXT_IDLE ) = 0.0f;
+
+	// the rifle's own bolt cycle (sounds and brass), still waiting to happen
+	if( !Q_stricmp( vr_active_class, "weapon_rifle" ))
+	{
+		*(int *)( w + 504 ) = 0;
+		*(int *)( w + 512 ) = 0;
+	}
+}
+
+static void IN_VRDualSet_f( void )
+{
+	SV_VRDualSet( Q_atoi( Cmd_Argv( 1 )), Q_atoi( Cmd_Argv( 2 )), Q_atoi( Cmd_Argv( 3 )));
+}
+
+static void IN_VRDualTick( void )
+{
+	static int keep[2];
+	int type[2] = { 0, 0 }, clip[2] = { -1, -1 }, res[2] = { -1, -1 };
+
+	if( vr_in_nogame.value >= 0.5f )
+		SV_VRDualCancelReload( keep );
+
+	if( !SV_VRDualInfo( type, clip, res ))
+		type[0] = type[1] = 0;
+
+	keep[0] = clip[0];
+	keep[1] = clip[1];
+
+	const struct { convar_t *var; int value; } out[] =
+	{
+		{ &vr_in_dl_type, type[0] }, { &vr_in_dr_type, type[1] }, { &vr_in_dl_clip, clip[0] },
+		{ &vr_in_dr_clip, clip[1] }, { &vr_in_dl_res, res[0] }, { &vr_in_dr_res, res[1] },
+	};
+
+	for( int i = 0; i < 6; i++ )
+	{
+		if( (int)out[i].var->value != out[i].value )
+			Cvar_DirectSetValue( out[i].var, (float)out[i].value );
+	}
+}
+
 static void IN_VRWeaponTick( void )
 {
 	static double finish_since, idle_since;
@@ -748,6 +845,7 @@ static void IN_VRWeaponTick( void )
 	int clip = -1;
 
 	w = vr_cur_weapon >= 0 ? IN_VRActiveWeapon( &player ) : NULL;
+	IN_VRDualTick();
 
 	// which weapon is in hand (the holster system needs to know; empty hands are an empty name)
 	{
@@ -785,6 +883,13 @@ static void IN_VRWeaponTick( void )
 
 			if( kind >= 0 && kind < 64 )
 				reserve = *(int *)( player + CBP_AMMO + 4 * kind );
+		}
+
+		{
+			int kind = w ? *(int *)( w + CBW_AMMO_TYPE ) : -1;
+
+			if( (int)vr_in_kind.value != kind )
+				Cvar_DirectSetValue( &vr_in_kind, (float)kind );
 		}
 
 		if( reserve != reserve_shown )
@@ -846,22 +951,20 @@ static void IN_VRWeaponTick( void )
 			qboolean shotgun = Q_stristr( vr_active_class, "shotgun" ) != NULL;
 			qboolean revolver = Q_stristr( vr_active_class, "revolver" ) != NULL;
 
-			if( *state == 2 || ( shotgun && ( *phase != 0 || w[420] )))
+			if( *state == 2 || *(int *)( w + CBW_INRELOAD ) || ( shotgun && *phase != 0 ) || w[420] == 1 )
 			{
 				*state = 0;
 				*phase = 0;
 				*(int *)( w + 120 ) = 0;		// the think that would finish the reload
 				*(int *)( w + CBW_INRELOAD ) = 0;
+				w[420] = 0;
 
-				if( shotgun ) w[420] = 0;
 				if( revolver )
-				{
 					w[508] = 0;
 
-					// it threw its rounds out as it started: they are back
-					if( prev_clip > 0 && *(int *)( w + CBW_CLIP ) == 0 )
-						*(int *)( w + CBW_CLIP ) = prev_clip;
-				}
+				// some throw their rounds out as the reload starts: they are back
+				if( prev_clip > 0 && *(int *)( w + CBW_CLIP ) == 0 )
+					*(int *)( w + CBW_CLIP ) = prev_clip;
 
 				if( Cvar_VariableInteger( "vr_rl_debug" ))
 					Con_Printf( "VR reload: the game started a reload of %s by itself, it was cancelled\n", vr_active_class );
@@ -1237,6 +1340,17 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_hold );
 	Cvar_RegisterVariable( &vr_in_nogame );
 	Cvar_RegisterVariable( &vr_in_switch );
+	Cvar_RegisterVariable( &vr_in_kind );
+	Cvar_RegisterVariable( &vr_in_dl_type );
+	Cvar_RegisterVariable( &vr_in_dr_type );
+	Cvar_RegisterVariable( &vr_in_dl_clip );
+	Cvar_RegisterVariable( &vr_in_dr_clip );
+	Cvar_RegisterVariable( &vr_in_dl_res );
+	Cvar_RegisterVariable( &vr_in_dr_res );
+	Cmd_AddCommand( "vr_give", IN_VRGive_f, "(internal) manual reload: rounds into (+) or out of (-) the supply of an ammo kind" );
+	Cmd_AddCommand( "vr_clip", IN_VRClip_f, "(internal) manual reload: rounds into (+) or out of (-) the weapon in the hand" );
+	Cmd_AddCommand( "vr_weapon_ready", IN_VRWeaponReady_f, "(internal) manual reload: the pump / bolt / magazine is done, the weapon can shoot now" );
+	Cmd_AddCommand( "vr_dual_set", IN_VRDualSet_f, "(internal) manual reload of a dual wield: side, rounds in the gun, rounds added to the supply" );
 	Cmd_AddCommand( "vr_dualwield", IN_VRDualWield_f, "vr_dualwield <right weapon> <left weapon>: the game's dual wield, by weapon names" );
 	Cmd_AddCommand( "vr_invdump", IN_VRInvDump_f, "print what is in the six inventory slots of the player" );
 	Cvar_RegisterVariable( &vr_in_padlock );

@@ -224,8 +224,6 @@ static CVAR_DEFINE_AUTO( vr_aim_converge, "96", 0, "only used when vr_aim_trace 
 static CVAR_DEFINE_AUTO( vr_aim_debug, "0", 0, "print what the aim trace is doing about once a second" );
 static CVAR_DEFINE_AUTO( vr_dual_hide_bones, "^l_", FCVAR_ARCHIVE, "parts of the left weapon of a dual wield attached to bones whose name starts with (^) or contains one of these are not drawn: its right arm, so the left arm is the one that holds it. Separate with +. vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_vm_hide_bones, "^l_", FCVAR_ARCHIVE, "parts of the weapon model attached to bones whose name starts with (^) or contains one of these are not drawn (the left arm). Separate with +. vr_vm_dump_tex 2 lists the bones" );
-static CVAR_DEFINE_AUTO( vr_vm_cap_radius, "0", FCVAR_ARCHIVE, "size of the disc that closes the cut-off arm at the wrist (0 = none)" );
-static CVAR_DEFINE_AUTO( vr_vm_cap_gray, "0.1", FCVAR_ARCHIVE, "brightness of that disc, 0 = black, 1 = white" );
 static CVAR_DEFINE_AUTO( vr_static_models, "mobile+flashlight+flare+lantern+syringe+radio", 0, "weapon model names (part of the file name) whose animations never play, the model stays in one pose in your hand (the camera is not in the list: its click plays). Separate with +" );
 static CVAR_DEFINE_AUTO( vr_melee_models, "fist+actions+axe+branch+nightstick+sledge+pickaxe+shovel+switchblade", 0, "weapon model names (part of the file name) that are swung by hand. Separate with +" );
 static CVAR_DEFINE_AUTO( vr_omni_models, "flare+lantern", 0, "weapon model names that light up everything around your hand (flare, lantern). Separate with +" );
@@ -487,8 +485,6 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_aim_debug );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_hide_bones );
 	gEngfuncs.Cvar_RegisterVariable( &vr_vm_hide_bones );
-	gEngfuncs.Cvar_RegisterVariable( &vr_vm_cap_radius );
-	gEngfuncs.Cvar_RegisterVariable( &vr_vm_cap_gray );
 	gEngfuncs.Cvar_RegisterVariable( &vr_melee_models );
 	gEngfuncs.Cvar_RegisterVariable( &vr_static_models );
 	gEngfuncs.Cvar_RegisterVariable( &vr_melee_freeze );
@@ -2049,12 +2045,32 @@ static vec3_t vr_rl_cut_f, vr_rl_cut_l, vr_rl_cut_u;	// the basis of the weapon,
 static vec3_t vr_rl_cut_pos;	// and the point of it the plane sits on (the slide), instead of the controller
 static qboolean vr_rl_cut_basis, vr_rl_cut_pos_ok;
 
+static float vr_clip_eq[4];
+static qboolean vr_clip_on;
+static vec3_t vr_seat_shift;
+
+void VR_SetSeatShift( const vec3_t shift )
+{
+	VectorCopy( shift, vr_seat_shift );
+}
+
+// the cut plane of the arm mesh being drawn, if it has one
+qboolean VR_ViewModelClipPlane( float plane[4] )
+{
+	for( int k = 0; k < 4; k++ )
+		plane[k] = vr_clip_eq[k];
+
+	return vr_clip_on;
+}
+
 void VR_ViewModelClip( qboolean on )
 {
 	GLdouble eq[4];
 	float view[16], cut, cp, cy;
 	vec3_t n, c, t;
 	int hnd = ( vr_left_pass || vr_dual_pass ) ? 0 : 1;
+
+	vr_clip_on = false;
 
 	if( !on || !vr.hand[hnd].valid )
 	{
@@ -2163,10 +2179,23 @@ void VR_ViewModelClip( qboolean on )
 		}
 	}
 
+	// a hand moved along a rail (manual reload) takes its cut along
+	if( vr_left_pass && !vr_lfist_pass )
+		VectorAdd( c, vr_seat_shift, c );
+
 	eq[0] = n[0];
 	eq[1] = n[1];
 	eq[2] = n[2];
 	eq[3] = -DotProduct( n, c );
+
+	// for the cap of the arm: the same plane, in the space of the mesh (the left weapon of a dual wield is scaled around its origin)
+	for( int k = 0; k < 4; k++ )
+		vr_clip_eq[k] = eq[k];
+
+	if( vr_dual_pass && vr_dual_draw_scale > 0.01f )
+		vr_clip_eq[3] = ( DotProduct( n, vr_dual_draw_origin ) * ( 1.0f - vr_dual_draw_scale ) + eq[3] ) / vr_dual_draw_scale;
+
+	vr_clip_on = true;
 
 	Matrix4x4_ToArrayFloatGL( RI.worldviewMatrix, view );
 	pglMatrixMode( GL_MODELVIEW );
@@ -2572,70 +2601,6 @@ qboolean VR_GetHandPose( int hand, float m[3][4], uint32_t *device )
 	memcpy( m, vr.poses[dev].mDeviceToAbsoluteTracking.m, sizeof( float ) * 12 );
 	*device = dev;
 	return true;
-}
-
-// a dark disc that closes the arm where it is cut off, so you can't look into it
-void VR_DrawArmCap( void )
-{
-	float proj[16], view[16], r = vr_vm_cap_radius.value, g = vr_vm_cap_gray.value;
-	vec3_t c;
-	int i, unit, saved_tmu;
-
-	if( r <= 0.0f || !vr_vm_clip_tex.string[0] || !vr.hand[1].valid )
-		return;
-
-	VectorMA( vr.hand[1].pos, -vr_vm_arm_cut.value, vr.hand[1].fwd, c );
-
-	Matrix4x4_ToArrayFloatGL( RI.projectionMatrix, proj );
-	Matrix4x4_ToArrayFloatGL( RI.worldviewMatrix, view );
-
-	saved_tmu = glState.activeTMU;
-	pglPushAttrib( GL_ALL_ATTRIB_BITS );
-
-	for( unit = GL_MaxTextureUnits() - 1; unit >= 0; unit-- )
-	{
-		GL_SelectTexture( unit );
-		pglDisable( GL_TEXTURE_2D );
-	}
-
-	pglDisable( GL_BLEND );
-	pglDisable( GL_ALPHA_TEST );
-	pglDisable( GL_CULL_FACE );
-	pglDisable( GL_FOG );
-	pglDisable( GL_CLIP_PLANE0 );
-	pglEnable( GL_DEPTH_TEST );
-	pglDepthMask( GL_TRUE );
-
-	pglMatrixMode( GL_PROJECTION );
-	pglPushMatrix();
-	pglLoadMatrixf( proj );
-	pglMatrixMode( GL_MODELVIEW );
-	pglPushMatrix();
-	pglLoadMatrixf( view );
-
-	pglColor3f( g, g, g );
-	pglBegin( GL_TRIANGLE_FAN );
-	pglVertex3f( c[0], c[1], c[2] );
-
-	for( i = 0; i <= 16; i++ )
-	{
-		float a = i * ( 2.0f * M_PI_F / 16.0f ), ca = cos( a ) * r, sa = sin( a ) * r;
-
-		pglVertex3f( c[0] + vr.hand[1].left[0] * ca + vr.hand[1].up[0] * sa,
-			c[1] + vr.hand[1].left[1] * ca + vr.hand[1].up[1] * sa,
-			c[2] + vr.hand[1].left[2] * ca + vr.hand[1].up[2] * sa );
-	}
-
-	pglEnd();
-
-	pglMatrixMode( GL_MODELVIEW );
-	pglPopMatrix();
-	pglMatrixMode( GL_PROJECTION );
-	pglPopMatrix();
-	pglMatrixMode( GL_MODELVIEW );
-
-	pglPopAttrib();
-	GL_SelectTexture( saved_tmu );
 }
 
 /*
