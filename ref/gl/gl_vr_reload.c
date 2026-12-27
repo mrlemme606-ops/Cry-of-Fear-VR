@@ -229,6 +229,8 @@ static CVAR_DEFINE_AUTO( vr_rl_chamber_z, "0.1", FCVAR_ARCHIVE, "press check: up
 static CVAR_DEFINE_AUTO( vr_rl_rv_angle, "75", FCVAR_ARCHIVE, "revolver: how far the cylinder swings out on its crane (degrees)" );
 static CVAR_DEFINE_AUTO( vr_rl_rv_sway, "1", FCVAR_ARCHIVE, "revolver: how much the open cylinder moves with your hand. 0 = it stays put" );
 static CVAR_DEFINE_AUTO( vr_rl_rf_must_fill, "0", FCVAR_ARCHIVE, "rifle: 1 = once rounds go in, the bolt only closes when it is full or you have no more" );
+static CVAR_DEFINE_AUTO( vr_rl_hip_radius, "16", FCVAR_ARCHIVE, "the pouch is all around your hips: how far out from the middle of your body" );
+static CVAR_DEFINE_AUTO( vr_rl_hip_height, "9", FCVAR_ARCHIVE, "the pouch: how far above and below hip height (vr_rl_pouch_down below your head)" );
 static CVAR_DEFINE_AUTO( vr_rl_eject_fx, "1", FCVAR_ARCHIVE, "1 = working the bolt, pump or slide throws a round out of the gun" );
 static CVAR_DEFINE_AUTO( vr_rl_eject_size, "1", FCVAR_ARCHIVE, "size of the round that is thrown out, 1 = the size of a real one" );
 static CVAR_DEFINE_AUTO( vr_rl_long_travel, "1.8", FCVAR_ARCHIVE, "how much farther than the model data the bolt / pump of a long gun (rifles, shotgun, M16...) moves, for the eye and for the hand" );
@@ -413,6 +415,8 @@ static struct
 	float		mag_depth, acc_lo, acc_hi;	// how deep the magazine sits in its well (measured from the model)
 	float		pull_t0, pull_s, grab_local[2], bolt_grab_off;
 	qboolean	bolt_was_locked;
+	vec3_t		mag_local;	// where the magazine you hold is drawn, seen from the hand
+	qboolean	mag_local_ok;
 	double		insert_after;	// no magazine goes in before this time
 	qboolean	seat_on;	// the hand of this eye sits on a rail
 	vec3_t		seat_pos;
@@ -449,6 +453,10 @@ static qboolean RL_HandLoaded( void );
 static float RL_Travel( void );
 static qboolean RL_HeldIs( int type );
 static void RL_HeldToPouch( void );
+static void RL_HeldDrop( void );
+static void RL_HeldMagPos( const vec3_t lpos, vec3_t out );
+static qboolean RL_HeldIsFull( void );
+static int RL_CapOf( const char *model );
 static void RL_HeldPos( vec3_t org, vec3_t axes[3] );
 static void RL_GunAxes( vec3_t axes[3] );
 static void RL_MakeMag( vr_item_t *it, int rounds );
@@ -457,6 +465,84 @@ static void RL_PortPos( vec3_t out, vec3_t vel );
 static void RL_Well( vec3_t well, vec3_t axis, float *depth );
 
 static const float rl_zero[6];
+
+// ---------------------------------------------------------------------------------------------
+// where the zones of a gun are: moved from where they were worked out, per weapon
+// ---------------------------------------------------------------------------------------------
+enum { RLP_MAG = 0, RLP_BOLT, RLP_GATE, RLP_PORT, RLP_CHAMBER, RLP_COUNT };
+
+#define RL_PLACE_CVARS( z, what ) \
+	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_x, "0", 0, what ": moved forward from where it was found (saved per weapon with vr_rl_save)" ); \
+	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_y, "0", 0, what ": moved left (negative = right)" ); \
+	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_z, "0", 0, what ": moved up" ); \
+	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_r, "0", 0, what ": size of the zone (0 = the usual radius)" )
+
+RL_PLACE_CVARS( mag, "magazine well" );
+RL_PLACE_CVARS( bolt, "slide / bolt / charging handle" );
+RL_PLACE_CVARS( gate, "where a shell or round goes in (shotgun, rifle, revolver)" );
+RL_PLACE_CVARS( port, "where cases and rounds are thrown out" );
+RL_PLACE_CVARS( chamber, "the round seen in a press check" );
+
+#define RL_PLACE_ROW( z )	{ &vr_rl_pos_##z##_x, &vr_rl_pos_##z##_y, &vr_rl_pos_##z##_z, &vr_rl_pos_##z##_r }
+
+static convar_t *const rl_place_vars[RLP_COUNT][4] =
+{
+	RL_PLACE_ROW( mag ), RL_PLACE_ROW( bolt ), RL_PLACE_ROW( gate ), RL_PLACE_ROW( port ), RL_PLACE_ROW( chamber ),
+};
+
+static void RL_PlaceRegister( void )
+{
+	for( int z = 0; z < RLP_COUNT; z++ )
+		for( int k = 0; k < 4; k++ )
+			gEngfuncs.Cvar_RegisterVariable( rl_place_vars[z][k] );
+}
+
+// another weapon: its own places (the game's to start with, then its vr_reload_<weapon>.cfg)
+static void RL_PlaceDefaults( const char *model )
+{
+	for( int z = 0; z < RLP_COUNT; z++ )
+		for( int k = 0; k < 4; k++ )
+			gEngfuncs.Cvar_SetValue( rl_place_vars[z][k]->name, 0.0f );
+
+	// the sniper rifle's rounds go in a little further forward than where the grip would say
+	if( !Q_stricmp( model, "v_rifle" ))
+		gEngfuncs.Cvar_SetValue( "vr_rl_pos_gate_x", 2.5f );
+}
+
+// a point of the gun, moved by the player's offset (gun's forward, left, up)
+static void RL_Place( int zone, const vec3_t base, vec3_t out )
+{
+	vec3_t p;
+
+	VectorMA( base, rl_place_vars[zone][0]->value, rl.gun_fwd, p );
+	VectorMA( p, rl_place_vars[zone][1]->value, rl.gun_left, p );
+	VectorMA( p, rl_place_vars[zone][2]->value, rl.gun_up, out );
+}
+
+static float RL_Radius( int zone, float usual )
+{
+	float r = rl_place_vars[zone][3]->value;
+
+	return r > 0.0f ? r : usual;
+}
+
+// ---------------------------------------------------------------------------------------------
+// the pouch: all around your hips
+// ---------------------------------------------------------------------------------------------
+static qboolean RL_AtPouch( const vec3_t p )
+{
+	vec3_t head;
+	float yaw, dx, dy, down;
+
+	VR_GetHeadGame( head, &yaw );
+	dx = p[0] - head[0];
+	dy = p[1] - head[1];
+	down = head[2] - p[2];
+
+	return dx * dx + dy * dy < vr_rl_hip_radius.value * vr_rl_hip_radius.value
+		&& fabs( down - vr_rl_pouch_down.value ) < vr_rl_hip_height.value;
+}
+
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -571,6 +657,8 @@ typedef struct
 	int		rv_gone;		// revolver: chambers with no cartridge in them, live or spent
 	qboolean	sg_unpumped, sg_unchambered, sg_open;
 	qboolean	rf_open, rf_unbolted;
+	qboolean	stale;			// chambered from empty: the game's own idle may still show the slide open
+	int		stale_shot;
 } rl_gun_t;
 
 static rl_gun_t rl_guns[48], *ws = &rl_guns[0];
@@ -791,6 +879,7 @@ static void RL_ForgetWeapon( void )
 	rl.bolt_off = 0.0f;
 	rl.pulse_frames = 0;
 	rl.mag_depth = 0.0f;
+	rl.mag_local_ok = false;
 	rl.rv_ang = rl.rv_vel = rl.rv_spin = rl.rv_spin_vel = 0.0f;
 	rl_held.railed = false;
 	memset( rl.snd, 0, sizeof( rl.snd ));
@@ -926,7 +1015,7 @@ static void RL_Adjust_f( void )
 
 static void RL_Save_f( void )
 {
-	char text[1024], file[96];
+	char text[3072], file[96];
 	int slot, len = 0;
 
 	if( !rl.def )
@@ -950,6 +1039,21 @@ static void RL_Save_f( void )
 			if( rl.snd[e][0] )
 				len += Q_snprintf( text + len, sizeof( text ) - len, "vr_rl_sound %s \"%s\"\n", rl_event_names[e], rl.snd[e] );
 		}
+	}
+
+	// where you moved the zones of this gun to
+	for( slot = 0; slot < RLP_COUNT; slot++ )
+	{
+		for( int k = 0; k < 4; k++ )
+			len += Q_snprintf( text + len, sizeof( text ) - len, "%s %g\n", rl_place_vars[slot][k]->name, rl_place_vars[slot][k]->value );
+	}
+
+	if( RL_HandLoaded( ))
+	{
+		convar_t *const shell[] = { &vr_rl_shell_x, &vr_rl_shell_y, &vr_rl_shell_z, &vr_rl_shell_pitch, &vr_rl_shell_yaw, &vr_rl_shell_roll };
+
+		for( slot = 0; slot < 6; slot++ )
+			len += Q_snprintf( text + len, sizeof( text ) - len, "%s %g\n", shell[slot]->name, shell[slot]->value );
 	}
 
 	RL_File( file, sizeof( file ));
@@ -1045,6 +1149,8 @@ static void RL_CheckWeapon( void )
 
 	if( !rl.def )
 		return;
+
+	RL_PlaceDefaults( base );
 
 	for( i = 0; i < (int)( sizeof( rl_default_ofs ) / sizeof( rl_default_ofs[0] )); i++ )
 	{
@@ -1181,10 +1287,9 @@ qboolean VR_ReloadBoneHidden( qboolean left_pass, const char *bonename, qboolean
 
 	if( left_pass )
 	{
-		// the left hand drawn from the weapon model: only the left arm (and the magazine in it, unless that one slides into the gun
-		// and is drawn there by itself)
+		// the left hand drawn from the weapon model: only the left arm and the magazine in it
 		if( rl.left_mode == 1 )
-			return !( RL_InList( rl.def->left_bones, bonename ) || ( !rl.seat_on && RL_InList( rl.def->mag_bones, bonename )));
+			return !( RL_InList( rl.def->left_bones, bonename ) || RL_InList( rl.def->mag_bones, bonename ));
 
 		if( rl.left_mode == 2 )
 			return !RL_InList( rl.def->left_bones, bonename );
@@ -1297,6 +1402,14 @@ qboolean VR_ReloadWantsIdle( void )
 
 	if( rl.def->reload && vr_rl_manual.value && ( ws->slide_back || ( ws->empty_chamber && RL_TrueClip() == 0 )))
 		return true;
+
+	if( rl.def->reload && vr_rl_manual.value && ws->stale )
+	{
+		if( rl.shot_serial == ws->stale_shot )
+			return true;
+
+		ws->stale = false;
+	}
 
 	return rl.state != RL_READY || (int)vr_rl_tune.value == 2;
 }
@@ -1459,14 +1572,12 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 		d->frame = (float)rl.def->mag_frame;
 
 		// the pose turns the hand around the controller (VR_GetLeftHandPoseAxes), so it stays fixed to it whatever pitch and yaw are
-		// sliding into (or out of) the gun: the hand turns with the gun and is put where its magazine meets the rail
+		// sliding into (or out of) the gun: the same pose, turned and moved by the renderer so the magazine meets the rail
 		if( rl.state == RL_PULL || ( rl_held.valid && rl_held.railed ))
 		{
-			vec3_t frame[3], well, axis;
+			vec3_t well, axis;
 			float depth;
 
-			RL_GunAxes( frame );
-			VR_SetLeftHandAnchor( rl.lhand, o, (const vec3_t *)frame );
 			rl.seat_on = true;
 
 			if( rl.state == RL_PULL )
@@ -1580,16 +1691,6 @@ qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboo
 		VectorCopy( rl.anchor_pt, pos );
 		*has_pos = true;
 	}
-	else if( rl.left_mode == 1 && rl.seat_on )
-	{
-		// the hand on the magazine's rail is turned by the gun: so is its cut
-		VectorCopy( rl.gun_fwd, fwd );
-		VectorCopy( rl.gun_left, left );
-		VectorCopy( rl.gun_up, up );
-		*basis = true;
-		VectorCopy( rl.lhand, pos );
-		*has_pos = true;
-	}
 	else if( rl.left_mode == 5 )
 	{
 		// the hand that follows a round along its rail
@@ -1600,16 +1701,42 @@ qboolean VR_ReloadCut( float *cut, float *pitch, float *yaw, qboolean *off, qboo
 	return true;
 }
 
-// is the renderer to move the hand drawn from the weapon so that its magazine sits on this spot? (the magazine itself is then
-// drawn by VR_ReloadExtraDraw, exactly as it sits in the gun)
-qboolean VR_ReloadSeat( vec3_t pos, const char **bones )
+// is the renderer to turn and move the hand drawn from the weapon so that its magazine sits on this spot?
+qboolean VR_ReloadSeat( vec3_t pos )
 {
-	if( !rl.seat_on || !rl.def )
+	if( !rl.seat_on )
 		return false;
 
 	VectorCopy( rl.seat_pos, pos );
+	return true;
+}
+
+qboolean VR_ReloadMagList( const char **bones )
+{
+	if( !rl.def || !rl.def->reload )
+		return false;
+
 	*bones = rl.def->mag_bones;
 	return true;
+}
+
+// where the magazine in the hand was drawn (before any turning): kept from the hand's point of view
+void VR_ReloadNoteHeldMag( const vec3_t middle )
+{
+	vec3_t d;
+
+	if( rl.left_mode != 1 )
+		return;
+
+	VectorSubtract( middle, rl.lhand, d );
+
+	if( DotProduct( d, d ) > 25.0f * 25.0f )
+		return;
+
+	for( int k = 0; k < 3; k++ )
+		rl.mag_local[k] = DotProduct( d, rl.lb[k] );
+
+	rl.mag_local_ok = true;
 }
 
 // 0 = the thing in the left hand, 1 = the magazine being slid out of the gun, 2 = the round seen in the chamber (press check)
@@ -1635,8 +1762,8 @@ qboolean VR_ReloadExtraDraw( int which, vr_itemdraw_t *out )
 			return true;
 		}
 
-		// a magazine of the gun in hand is drawn in the hand itself, until it is on the rail
-		if( rl.active && rl.def && RL_HeldIs( VRI_MAG ) && rl.def->reload && !rl_held.railed )
+		// a magazine of the gun in hand is drawn in the hand itself, on the rail too
+		if( rl.active && rl.def && RL_HeldIs( VRI_MAG ) && rl.def->reload )
 			return false;
 
 		if( rl_held.railed )
@@ -1655,44 +1782,23 @@ qboolean VR_ReloadExtraDraw( int which, vr_itemdraw_t *out )
 
 	RL_GunAxes( axes );
 
-	if( which == 1 )
-	{
-		vec3_t well, axis;
-		vr_item_t it;
-		float depth;
-
-		if( rl.state != RL_PULL )
-			return false;
-
-		RL_Well( well, axis, &depth );
-		VectorMA( well, rl.pull_s * depth, axis, org );
-		RL_MakeMag( &it, 0 );
-		VR_ItemDrawSetup( &it, org, (const vec3_t *)axes, out );
-		return true;
-	}
-
 	if( which == 2 )
 	{
 		float travel = RL_Travel(), open = travel > 0.01f ? rl.bolt_off / travel : 0.0f;
 		qboolean look;
 		vr_item_t it;
 
-		// with the slide / bolt part of the way back, a round in the chamber can be seen
-		if( rl.def->reload )
-			look = !ws->empty_chamber && RL_TrueClip() > 0 && open > 0.18f && open < 0.85f && rl.zone_have[RLZ_BOLT];
-		else look = rl.def->rifle && rl.rf_f > 0.18f && rl.rf_f < 0.85f && !rl.rf_unbolted && RL_TrueClip() > 0;
+		// with the slide part of the way back, a round in the chamber can be seen
+		look = rl.def->reload && !ws->empty_chamber && RL_TrueClip() > 0 && open > 0.18f && open < 0.85f && rl.zone_have[RLZ_BOLT];
 
 		if( !look )
 			return false;
 
-		if( rl.def->rifle )
-			RL_RifleBoltPlace( org );
-		else VectorCopy( rl.zone[RLZ_BOLT], org );
-
 		// the chamber does not move with the slide
-		VectorMA( org, rl.bolt_off * rl.gun_scale + vr_rl_chamber_x.value, rl.gun_fwd, org );
+		VectorMA( rl.zone[RLZ_BOLT], rl.bolt_off * rl.gun_scale + vr_rl_chamber_x.value, rl.gun_fwd, org );
 		VectorMA( org, vr_rl_chamber_y.value, rl.gun_left, org );
 		VectorMA( org, vr_rl_chamber_z.value, rl.gun_up, org );
+		RL_Place( RLP_CHAMBER, org, org );
 		RL_MakeRound( &it );
 		VR_ItemDrawSetup( &it, org, (const vec3_t *)axes, out );
 		return true;
@@ -1786,7 +1892,10 @@ static void RL_EjectRound( void )
 		VectorCopy( vel, rl.cas[slot].vel );
 	}
 
+	rl.cas[slot].live = true;
 	rl.cas[slot].rest = false;
+	rl.cas[slot].last = gp_cl->time;
+	rl.cas[slot].end = gp_cl->time + 6.0;
 	VectorCopy( port, rl.cas[slot].org );
 
 	// the angles of an entity keep the pitch negated: it is only a spin, it does not matter
@@ -1939,7 +2048,7 @@ static qboolean RL_IsMP5( void )
 }
 
 // rounds in a full magazine (the game's own numbers, hl.dll)
-static int RL_MagCap( void )
+static int RL_CapOf( const char *model )
 {
 	static const struct { const char *model; int cap; } caps[] =
 	{
@@ -1947,13 +2056,18 @@ static int RL_MagCap( void )
 	};
 	int i;
 
-	for( i = 0; rl.def && i < (int)( sizeof( caps ) / sizeof( caps[0] )); i++ )
+	for( i = 0; i < (int)( sizeof( caps ) / sizeof( caps[0] )); i++ )
 	{
-		if( !Q_stricmp( caps[i].model, rl.def->model ))
+		if( !Q_stricmp( caps[i].model, model ))
 			return caps[i].cap;
 	}
 
 	return 10;
+}
+
+static int RL_MagCap( void )
+{
+	return RL_CapOf( rl.def ? rl.def->model : "" );
 }
 
 static qboolean RL_Chambered( void )
@@ -2075,6 +2189,8 @@ static void RL_PortPos( vec3_t out, vec3_t vel )
 	}
 	else VectorMA( rl.gun_org, 6.0f, rl.gun_fwd, out );
 
+	RL_Place( RLP_PORT, out, out );
+
 	if( vel )
 	{
 		float r = gEngfuncs.COM_RandomFloat( 50.0f, 75.0f ), u = gEngfuncs.COM_RandomFloat( 30.0f, 55.0f ), b = gEngfuncs.COM_RandomFloat( 4.0f, 16.0f );
@@ -2128,6 +2244,10 @@ static void RL_BoltHome( void )
 	if( !ws->mag_out && clip > 0 )
 	{
 		ws->empty_chamber = false;
+
+		// the game's idle may still be the one of an empty gun (slide open) until it has shot again
+		ws->stale = true;
+		ws->stale_shot = rl.shot_serial;
 		RL_Ready();
 	}
 }
@@ -2151,6 +2271,20 @@ static void RL_HeldTake( const vr_item_t *it )
 	RL_Haptic( RLH_LEFT, 700.0f + 1500.0f * full );	// a full magazine is heavier than an empty one
 }
 
+// the middle of the magazine in the left hand: where the one you see was drawn, or a guess before it ever was
+static void RL_HeldMagPos( const vec3_t lpos, vec3_t out )
+{
+	if( !rl.mag_local_ok )
+	{
+		VectorMA( lpos, vr_rl_mag_lift.value, rl.lb[2], out );
+		return;
+	}
+
+	VectorMA( lpos, rl.mag_local[0], rl.lb[0], out );
+	VectorMA( out, rl.mag_local[1], rl.lb[1], out );
+	VectorMA( out, rl.mag_local[2], rl.lb[2], out );
+}
+
 // where the thing in the hand is, before any rail takes hold of it
 static void RL_HeldPos( vec3_t org, vec3_t axes[3] )
 {
@@ -2158,7 +2292,7 @@ static void RL_HeldPos( vec3_t org, vec3_t axes[3] )
 
 	if( rl_held.it.type == VRI_MAG )
 	{
-		VectorMA( rl.lhand, vr_rl_mag_lift.value, rl.lb[2], org );
+		RL_HeldMagPos( rl.lhand, org );
 
 		for( i = 0; i < 3; i++ )
 			VectorCopy( rl.lb[i], axes[i] );
@@ -2205,12 +2339,18 @@ static void RL_HeldDrop( void )
 }
 
 // the trigger let go: into the pouch at your hip, or to the floor
+// only what is full goes back: a magazine with every round in it, or a live round. anything else falls
+static qboolean RL_HeldIsFull( void )
+{
+	return rl_held.it.type == VRI_ROUND || rl_held.it.rounds >= RL_CapOf( rl_held.it.weapon );
+}
+
 static void RL_HeldRelease( int buttons, const vec3_t lpos, const vec3_t pouch )
 {
 	if( !rl_held.valid || ( buttons & ( 1 << RLB_LTRIGGER )))
 		return;
 
-	if( RL_Dist( lpos, pouch ) < vr_rl_pouch_radius.value )
+	if( RL_AtPouch( lpos ) && RL_HeldIsFull( ))
 		RL_HeldToPouch();
 	else RL_HeldDrop();
 }
@@ -2233,10 +2373,10 @@ static void RL_GrabPouch( const vec3_t lpos, const vec3_t pouch )
 	int reserve = RL_Reserve(), rounds;
 	vr_item_t it;
 
-	if( !rl.def || !( RL_MagGun() || RL_HandLoaded()) || RL_Dist( lpos, pouch ) >= vr_rl_pouch_radius.value )
+	if( !rl.def || !( RL_MagGun() || RL_HandLoaded()) || !RL_AtPouch( lpos ) )
 		return;
 
-	if( reserve == 0 && !rl.def->unlimited )
+	if( reserve <= 0 && !rl.def->unlimited )
 	{
 		RL_NoAmmoFeedback();
 		return;
@@ -2246,7 +2386,7 @@ static void RL_GrabPouch( const vec3_t lpos, const vec3_t pouch )
 	{
 		rounds = RL_MagCap();
 
-		if( reserve >= 0 && !rl.def->unlimited )
+		if( !rl.def->unlimited )
 			rounds = Q_min( rounds, reserve );
 
 		RL_MakeMag( &it, rounds );
@@ -2335,7 +2475,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 {
 	qboolean trigger = ( buttons & ( 1 << RLB_LTRIGGER )) != 0;
 	qboolean usable = rl.def->rule != RULE_NONE && rl.zone_have[RLZ_BOLT];
-	vec3_t well, axis, bolt, obj, rel, axes[3], local;
+	vec3_t well, axis, bolt, obj, rel, axes[3], local, grab, off;
 	float depth, travel = RL_Travel(), dt;
 	int clip = RL_TrueClip();
 
@@ -2353,6 +2493,9 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 		ws->mag_out = ws->empty_chamber = ws->slide_back = false;
 
 	// the last round was fired
+	if( clip == 0 && ws->stale && rl.shot_serial != ws->stale_shot )
+		ws->stale = false;
+
 	if( clip == 0 && !ws->empty_chamber )
 	{
 		ws->empty_chamber = true;
@@ -2363,7 +2506,9 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 
 	RL_Well( well, axis, &depth );
 	RL_GunAxes( axes );
-	VectorCopy( rl.zone[RLZ_BOLT], bolt );
+	RL_Place( RLP_BOLT, rl.zone[RLZ_BOLT], bolt );
+	RL_Place( RLP_MAG, well, grab );	// where you take hold of the well: moved by your offset
+	VectorSubtract( grab, well, off );
 
 	// the hand, seen from the gun (forward, up): what counts for pulling is how it moves against the gun
 	VectorSubtract( lpos, rl.gun_org, rel );
@@ -2394,7 +2539,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	{
 	case RL_READY:
 		// the MP5's locked handle: a slap from above sends it home
-		if( ws->slide_back && RL_IsMP5() && rl.zone_have[RLZ_BOLT] && RL_Dist( lpos, bolt ) < 7.0f )
+		if( ws->slide_back && RL_IsMP5() && rl.zone_have[RLZ_BOLT] && RL_Dist( lpos, bolt ) < RL_Radius( RLP_BOLT, 7.0f ))
 		{
 			vec3_t v;
 
@@ -2414,10 +2559,10 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 			break;
 
 		{
-			float dm = !ws->mag_out ? RL_Dist( lpos, well ) : 9999.0f;
+			float dm = !ws->mag_out ? RL_Dist( lpos, grab ) : 9999.0f;
 			float db = usable ? RL_Dist( lpos, bolt ) : 9999.0f;
 
-			if( dm < vr_rl_mag_radius.value && dm <= db )
+			if( dm < RL_Radius( RLP_MAG, vr_rl_mag_radius.value ) && dm <= db )
 			{
 				vec3_t d;
 
@@ -2428,7 +2573,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 				RL_Haptic( RLH_LEFT, 800.0f );
 				RL_SetState( RL_PULL );
 			}
-			else if( db < vr_rl_bolt_radius.value )
+			else if( db < RL_Radius( RLP_BOLT, vr_rl_bolt_radius.value ))
 			{
 				rl.bolt_start = ws->slide_back ? travel : 0.0f;
 				rl.bolt_back_seen = ws->slide_back;
@@ -2538,7 +2683,8 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	// ---- a magazine in the left hand, at the gun ----
 	if( RL_HeldIs( VRI_MAG ) && rl.state == RL_READY )
 	{
-		VectorMA( lpos, vr_rl_mag_lift.value, rl.lb[2], obj );
+		RL_HeldMagPos( lpos, obj );
+		VectorSubtract( obj, off, obj );	// your offset moves where the well takes it, not where it sits
 
 		if( !ws->mag_out )
 		{
@@ -2551,7 +2697,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 			VectorMA( well, depth * 0.6f, axis, mouth );
 
 			if( flick && (( RL_Dist( obj, mouth ) < 7.0f && VectorLength( v ) > vr_rl_flick_speed.value )
-				|| ( rl.gun_spin > vr_rl_flick_turn.value && RL_Dist( lpos, well ) < 20.0f )))
+				|| ( rl.gun_spin > vr_rl_flick_turn.value && RL_Dist( lpos, grab ) < 20.0f )))
 			{
 				vr_item_t it;
 				vec3_t at, vel;
@@ -2571,7 +2717,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 			// the MP5 takes a magazine with its handle locked back
 			rl_held.railed = false;
 
-			if( RL_Dist( obj, well ) < 4.0f && gp_cl->time > rl.noammo_next )
+			if( RL_Dist( obj, well ) < 5.0f && gp_cl->time > rl.noammo_next )
 			{
 				rl.noammo_next = gp_cl->time + 0.8;
 				RL_PlayFile( "inventory/inventory_no.wav" );
@@ -2582,7 +2728,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 			rl_held.railed = false;
 		else if( vr_rl_rail.value )
 		{
-			float s = RL_Rail( obj, well, axis, depth, vr_rl_rail_width.value, (const vec3_t *)axes );
+			float s = RL_Rail( obj, well, axis, depth, rl_place_vars[RLP_MAG][3]->value > 0.0f ? rl_place_vars[RLP_MAG][3]->value * 0.5f : vr_rl_rail_width.value, (const vec3_t *)axes );
 
 			if( RL_RailDone( s, buttons ))
 			{
@@ -2590,7 +2736,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 				rl_held.valid = false;
 			}
 		}
-		else if( RL_Dist( obj, well ) < vr_rl_mag_radius.value * 0.6f )
+		else if( RL_Dist( obj, well ) < RL_Radius( RLP_MAG, vr_rl_mag_radius.value ) * 0.6f )
 		{
 			RL_PutMagIn( rl_held.it.rounds );
 			rl_held.valid = false;
@@ -2631,9 +2777,9 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	if( vr_rl_debug.value && gp_cl->time > rl.dbg_next )
 	{
 		rl.dbg_next = gp_cl->time + 0.5;
-		gEngfuncs.Con_Printf( "VR reload: %s | clip %d carried %d | mag %s, chamber %s%s | hand to well %.1f, bolt %.1f, pouch %.1f | mag depth %.1f\n",
+		gEngfuncs.Con_Printf( "VR reload: %s | clip %d carried %d | mag %s, chamber %s%s | hand to well %.1f, bolt %.1f, at pouch %.0f | mag depth %.1f\n",
 			rl_state_names[rl.state], RL_TrueClip(), RL_Reserve(), ws->mag_out ? "out" : "in", ws->empty_chamber ? "empty" : "loaded",
-			ws->slide_back ? ", held back" : "", RL_Dist( lpos, well ), RL_Dist( lpos, bolt ), RL_Dist( lpos, pouch ), depth );
+			ws->slide_back ? ", held back" : "", RL_Dist( lpos, well ), RL_Dist( lpos, bolt ), (float)RL_AtPouch( lpos ), depth );
 	}
 }
 
@@ -2657,18 +2803,6 @@ static void RL_GripPoint( vec3_t out )
 	VectorMA( rl.gun_org, vr_rl_grip_x.value, rl.gun_fwd, out );
 	VectorMA( out, vr_rl_grip_y.value, rl.gun_left, out );
 	VectorMA( out, vr_rl_grip_z.value, rl.gun_up, out );
-}
-
-// where the left hand is on a gun held with two hands: forward, left, up from the weapon's origin (it goes with the pump)
-qboolean VR_ReloadGripOffset( float off[3] )
-{
-	if( !rl.active || !rl.def )
-		return false;
-
-	off[0] = vr_rl_grip_x.value - ( rl.def->shells ? rl.sg_pump_off * rl.gun_scale : 0.0f );
-	off[1] = vr_rl_grip_y.value;
-	off[2] = vr_rl_grip_z.value;
-	return true;
 }
 
 static void RL_SetNoGame( qboolean on )
@@ -2857,6 +2991,7 @@ static void RL_ShotgunTick( int buttons, int pressed, const vec3_t lpos, const v
 
 	// ---- the shells ----
 	RL_ShellGate( grip_pt, gate );
+	RL_Place( RLP_GATE, gate, gate );
 
 	if(( pressed & ( 1 << RLB_LTRIGGER )) && !rl_held.valid && !rl.twohand && !rl.sg_pumping && !RL_GrabItem( lpos ))
 		RL_GrabPouch( lpos, pouch );
@@ -2876,6 +3011,7 @@ static void RL_ShotgunTick( int buttons, int pressed, const vec3_t lpos, const v
 			VectorMA( grip_pt, vr_rl_sg_port_x.value, rl.gun_fwd, seated );
 			VectorMA( seated, vr_rl_sg_port_y.value * 0.4f, rl.gun_left, seated );
 			VectorMA( seated, vr_rl_sg_port_z.value, rl.gun_up, seated );
+			RL_Place( RLP_PORT, seated, seated );
 			VectorScale( rl.gun_left, -0.92f, axis );
 			VectorMA( axis, 0.4f, rl.gun_up, axis );
 		}
@@ -3055,6 +3191,7 @@ static void RL_RevolverTick( int buttons, int pressed, const vec3_t lpos, const 
 	VectorMA( gate, vr_rl_rv_gate_x.value, rl.gun_fwd, gate );
 	VectorMA( gate, vr_rl_rv_gate_y.value, rl.gun_left, gate );
 	VectorMA( gate, vr_rl_rv_gate_z.value, rl.gun_up, gate );
+	RL_Place( RLP_GATE, gate, gate );
 
 	if(( pressed & ( 1 << RLB_LTRIGGER )) && !rl_held.valid && !rl.twohand && !RL_GrabItem( lpos ))
 		RL_GrabPouch( lpos, pouch );
@@ -3214,7 +3351,7 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 	qboolean can_load = rl.rf_open && rl.rf_lift > 0.85f && clip >= 0 && clip < maxclip;
 	float pull = Q_max( 1.0f, vr_rl_rf_pull.value ), lift_dist = Q_max( 0.5f, vr_rl_rf_lift.value ), travel = RL_Travel();
 	float dt = (float)( gp_cl->time - rl.sg_last_time );
-	vec3_t bolt, gate;
+	vec3_t bolt, gate, grab;
 
 	rl.sg_last_time = gp_cl->time;
 
@@ -3244,11 +3381,12 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 
 	// where the bolt handle is: the bolt of the model (its bone), or a place of your choosing
 	RL_RifleBoltPlace( bolt );
+	RL_Place( RLP_BOLT, bolt, grab );
 
 	// ---- the bolt ----
 	if( !rl.rf_grab )
 	{
-		if( !rl.twohand && !rl_held.valid && ( pressed & ( 1 << RLB_LTRIGGER )) && RL_Dist( lpos, bolt ) < vr_rl_bolt_radius.value )
+		if( !rl.twohand && !rl_held.valid && ( pressed & ( 1 << RLB_LTRIGGER )) && RL_Dist( lpos, grab ) < RL_Radius( RLP_BOLT, vr_rl_bolt_radius.value ))
 		{
 			rl.rf_grab = true;
 			RL_Haptic( RLH_LEFT, 800.0f );
@@ -3385,6 +3523,7 @@ static void RL_RifleTick( int buttons, int pressed, const vec3_t lpos, const vec
 	VectorMA( bolt, vr_rl_rf_gate_x.value, rl.gun_fwd, gate );
 	VectorMA( gate, vr_rl_rf_gate_y.value, rl.gun_left, gate );
 	VectorMA( gate, vr_rl_rf_gate_z.value, rl.gun_up, gate );
+	RL_Place( RLP_GATE, gate, gate );
 
 	if(( pressed & ( 1 << RLB_LTRIGGER )) && !rl_held.valid && !rl.rf_grab && !rl.twohand && !RL_GrabItem( lpos ))
 		RL_GrabPouch( lpos, pouch );
@@ -3637,6 +3776,8 @@ void VR_ReloadTick( void )
 			ws = &rl_guns[0];
 			rl_held.valid = false;
 			rl.base[0] = 0;
+			rl.noammo_next = rl.noclick_next = rl.eject_next = rl.insert_after = 0.0;
+			rl.dbg_next = rl.rv_swing_ok = 0.0;
 		}
 
 		last_time = gp_cl->time;
@@ -3669,6 +3810,7 @@ void VR_ReloadTick( void )
 	// a gun that is reloaded by hand must not do its own reload (the engine cancels it as it starts)
 	handled = vr_rl_manual.value && rl.active && ( rl.def->reload || RL_HandLoaded( ));
 	RL_SetNoGame( handled || ( left_busy && vr_rl_manual.value && VR_DualManaged( )));
+	gEngfuncs.Cvar_SetValue( "vr_in_nobrass", ( handled && ( rl.def->shells || rl.def->rifle )) ? 1.0f : 0.0f );
 
 	if( !VR_GetHandBasis( 0, lpos, lfwd, lleft, lup ))
 	{
@@ -3725,10 +3867,13 @@ void VR_ReloadTick( void )
 		rl_held.railed = false;
 		RL_SetHold( false );
 
-		if( left_busy && !in_menu && vr_rl_manual.value )
+		if( left_busy && !in_menu && vr_rl_manual.value && VR_DualManaged( ))
 		{
-			if( rl_held.valid )
-				RL_HeldToPouch();	// the left hand has a weapon in it now: what it held is put away
+			// the left hand has a weapon in it now: what it held is put away, or falls
+			if( rl_held.valid && RL_HeldIsFull( ))
+				RL_HeldToPouch();
+			else if( rl_held.valid )
+				RL_HeldDrop();
 			VR_DualTick( buttons, pressed, head, head_yaw, &mask, &noswing );
 		}
 		else if( !in_menu && !left_busy )
@@ -3843,6 +3988,9 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_angle );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rv_sway );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rf_must_fill );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_hip_radius );
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_hip_height );
+	RL_PlaceRegister();
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_eject_fx );
 	VR_ItemsInit();
 	VR_DualInit();
@@ -3938,6 +4086,15 @@ static void RL_DrawZone( const vec3_t center, float r, qboolean inside, float cr
 	}
 }
 
+static void RL_DebugZone( int zone, const vec3_t base, float usual, float cr, float cg, float cb )
+{
+	vec3_t at;
+	float r = RL_Radius( zone, usual );
+
+	RL_Place( zone, base, at );
+	RL_DrawZone( at, r, RL_Dist( rl.lhand, at ) < r, cr, cg, cb );
+}
+
 // all the zones of the weapon in your hand: the two-hand grip (yellow), the magazine well (blue), the slide / bolt (purple) and the
 // magazine pouch (orange). A zone turns green while your left hand is inside it
 void VR_DrawGripSphere( void )
@@ -3953,54 +4110,86 @@ void VR_DrawGripSphere( void )
 	pglLineWidth( 2.0f );
 	RL_DrawZone( center, vr_rl_grip_radius.value, rl_grip_inside, 1.0f, 1.0f, 0.1f );
 
-	if( RL_HandLoaded() && vr_rl_manual.value )
-	{
-		vec3_t at, gate;
-		float gr;
+	if( !rl.def || !vr_rl_manual.value || !( rl.def->reload || RL_HandLoaded( )))
+		return;
 
-		if( rl.def->shells )
+	// every zone where it now is, your offsets included: well (blue), slide / bolt (purple), gate (cyan), port (red), chamber (yellow)
+	{
+		vec3_t base, at, gate;
+
+		if( rl.def->reload )
+		{
+			if( rl.zone_have[RLZ_MAG] )
+				RL_DebugZone( RLP_MAG, rl.zone[RLZ_MAG], vr_rl_mag_radius.value, 0.2f, 0.4f, 1.0f );
+
+			if( rl.def->rule != RULE_NONE && rl.zone_have[RLZ_BOLT] )
+				RL_DebugZone( RLP_BOLT, rl.zone[RLZ_BOLT], vr_rl_bolt_radius.value, 0.8f, 0.3f, 1.0f );
+		}
+		else if( rl.def->shells )
 		{
 			vec3_t grip;
 
 			RL_GripPoint( grip );
 			RL_ShellGate( grip, gate );
-			gr = vr_rl_sg_gate_radius.value;
+			RL_DebugZone( RLP_GATE, gate, vr_rl_sg_gate_radius.value, 0.2f, 1.0f, 1.0f );
 		}
 		else
 		{
 			if( rl.def->rifle )
 			{
-				RL_RifleBoltPlace( at );
-				RL_DrawZone( at, vr_rl_bolt_radius.value, RL_Dist( rl.lhand, at ) < vr_rl_bolt_radius.value, 0.8f, 0.3f, 1.0f );
-				VectorMA( at, vr_rl_rf_gate_x.value, rl.gun_fwd, gate );
+				RL_RifleBoltPlace( base );
+				RL_DebugZone( RLP_BOLT, base, vr_rl_bolt_radius.value, 0.8f, 0.3f, 1.0f );
+				VectorMA( base, vr_rl_rf_gate_x.value, rl.gun_fwd, gate );
 				VectorMA( gate, vr_rl_rf_gate_y.value, rl.gun_left, gate );
 				VectorMA( gate, vr_rl_rf_gate_z.value, rl.gun_up, gate );
-				gr = vr_rl_rf_gate_radius.value;
+				RL_DebugZone( RLP_GATE, gate, vr_rl_rf_gate_radius.value, 0.2f, 1.0f, 1.0f );
 			}
 			else
 			{
-				VectorCopy( rl.zone_have[RLZ_BOLT] ? rl.zone[RLZ_BOLT] : rl.gun_org, at );
-				VectorMA( at, vr_rl_rv_gate_x.value, rl.gun_fwd, gate );
+				VectorCopy( rl.zone_have[RLZ_BOLT] ? rl.zone[RLZ_BOLT] : rl.gun_org, base );
+				VectorMA( base, vr_rl_rv_gate_x.value, rl.gun_fwd, gate );
 				VectorMA( gate, vr_rl_rv_gate_y.value, rl.gun_left, gate );
 				VectorMA( gate, vr_rl_rv_gate_z.value, rl.gun_up, gate );
-				gr = vr_rl_rv_gate_radius.value;
+				RL_DebugZone( RLP_GATE, gate, vr_rl_rv_gate_radius.value, 0.2f, 1.0f, 1.0f );
 			}
 		}
 
-		RL_DrawZone( gate, gr, RL_Dist( rl.lhand, gate ) < gr, 0.2f, 0.6f, 1.0f );
+		// where cases leave, and where a press check shows the round: small marks
+		RL_PortPos( at, NULL );
+		RL_DrawZone( at, 0.5f, false, 1.0f, 0.2f, 0.2f );
 
-		if( rl.pouch_valid )
-			RL_DrawZone( rl.pouch_pos, vr_rl_pouch_radius.value, RL_Dist( rl.lhand, rl.pouch_pos ) < vr_rl_pouch_radius.value, 1.0f, 0.55f, 0.1f );
+		if( rl.def->reload && rl.zone_have[RLZ_BOLT] )
+		{
+			VectorMA( rl.zone[RLZ_BOLT], vr_rl_chamber_x.value, rl.gun_fwd, at );
+			VectorMA( at, vr_rl_chamber_y.value, rl.gun_left, at );
+			VectorMA( at, vr_rl_chamber_z.value, rl.gun_up, at );
+			RL_Place( RLP_CHAMBER, at, at );
+			RL_DrawZone( at, 0.4f, false, 1.0f, 1.0f, 0.3f );
+		}
 	}
-	else if( rl.def && rl.def->reload && vr_rl_manual.value )
+
+	// the pouch: a ring around your hips
 	{
-		if( rl.zone_have[RLZ_MAG] )
-			RL_DrawZone( rl.zone[RLZ_MAG], vr_rl_mag_radius.value, RL_Dist( rl.lhand, rl.zone[RLZ_MAG] ) < vr_rl_mag_radius.value, 0.2f, 0.6f, 1.0f );
+		vec3_t head, p;
+		float yaw, r = vr_rl_hip_radius.value;
+		qboolean in = RL_AtPouch( rl.lhand );
 
-		if( rl.def->rule != RULE_NONE && rl.zone_have[RLZ_BOLT] )
-			RL_DrawZone( rl.zone[RLZ_BOLT], vr_rl_bolt_radius.value, RL_Dist( rl.lhand, rl.zone[RLZ_BOLT] ) < vr_rl_bolt_radius.value, 0.8f, 0.3f, 1.0f );
+		VR_GetHeadGame( head, &yaw );
+		pglColor4f( in ? 0.2f : 1.0f, in ? 1.0f : 0.55f, 0.1f, 1.0f );
 
-		if( rl.pouch_valid )
-			RL_DrawZone( rl.pouch_pos, vr_rl_pouch_radius.value, RL_Dist( rl.lhand, rl.pouch_pos ) < vr_rl_pouch_radius.value, 1.0f, 0.55f, 0.1f );
+		for( int ring = -1; ring <= 1; ring += 2 )
+		{
+			pglBegin( GL_LINE_LOOP );
+
+			for( int k = 0; k < 32; k++ )
+			{
+				p[0] = head[0] + cos( DEG2RAD( k * 11.25f )) * r;
+				p[1] = head[1] + sin( DEG2RAD( k * 11.25f )) * r;
+				p[2] = head[2] - vr_rl_pouch_down.value + ring * vr_rl_hip_height.value;
+				pglVertex3fv( p );
+			}
+
+			pglEnd();
+		}
 	}
 }

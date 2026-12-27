@@ -21,6 +21,7 @@ the Free Software Foundation, either version 3 of the License, or
 // bits of vr_in_buttons / vr_in_mask (engine/client/input/in_vr.c)
 enum { RLBUT_RTRIGGER = 0, RLBUT_LTRIGGER = 1, RLBUT_B = 5, RLBUT_X = 6 };
 
+static CVAR_DEFINE_AUTO( vr_rl_dual, "0", FCVAR_ARCHIVE, "1 = the pistols of a dual wield are reloaded by hand (eject, strike on the hip, strike the slide shut). 0 = the game reloads them as usual" );
 static CVAR_DEFINE_AUTO( vr_rl_dual_speed, "28", FCVAR_ARCHIVE, "dual wield: how hard a pistol has to be struck to shut its slide" );
 static CVAR_DEFINE_AUTO( vr_rl_dual_radius, "9", FCVAR_ARCHIVE, "dual wield: how close a pistol has to come to a hip, your chest or the other hand" );
 
@@ -70,12 +71,16 @@ static int Dual_Cvar( const char *name )
 
 void VR_DualInit( void )
 {
+	gEngfuncs.Cvar_RegisterVariable( &vr_rl_dual );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_dual_speed );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_dual_radius );
 }
 
 qboolean VR_DualManaged( void )
 {
+	if( !vr_rl_dual.value )
+		return false;
+
 	return Dual_Gun( Dual_Cvar( "vr_in_dl_type" )) >= 0 || Dual_Gun( Dual_Cvar( "vr_in_dr_type" )) >= 0;
 }
 

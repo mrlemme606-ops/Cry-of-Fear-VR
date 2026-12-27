@@ -100,6 +100,8 @@ static CVAR_DEFINE_AUTO( vr_in_clip_set, "-1", 0, "(internal) set the rounds in 
 static CVAR_DEFINE_AUTO( vr_in_clip, "-1", 0, "(internal) rounds in the weapon you hold, as the game's own weapon object says (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_reserve, "-1", 0, "(internal) rounds of its kind that you carry besides the weapon's own clip (-1 = not known)" );
 static CVAR_DEFINE_AUTO( vr_in_shell, "0", 0, "(internal) a round was put into the weapon by hand (shell, revolver bullet): one round from your supply goes into the weapon. The value is how many fit" );
+static CVAR_DEFINE_AUTO( vr_in_nobrass, "0", 0, "(internal) a shotgun or rifle worked by hand: the case the game throws out by itself after a shot is not shown" );
+static int vr_prev_clip = -1;	// rounds in the weapon before a reload the game started (it may empty it)
 static CVAR_DEFINE_AUTO( vr_in_kind, "-1", 0, "(internal) the kind of ammo of the weapon in the hand" );
 // the dual wield's pistols, left and right: kind of pistol (0 none), rounds in it, rounds carried for it
 static CVAR_DEFINE_AUTO( vr_in_dl_type, "0", 0, "(internal) dual wield" );
@@ -779,6 +781,7 @@ static void IN_VRClip_f( void )
 	{
 		*clip = Q_max( 0, *clip + Q_atoi( Cmd_Argv( 1 )));
 		vr_clip_edit_time = host.realtime;
+		vr_prev_clip = *clip;	// what a cancelled reload of the game would put back
 	}
 }
 
@@ -943,8 +946,7 @@ static void IN_VRWeaponTick( void )
 	// (456) and a queued reload (420), the revolver throws its rounds out first (clip, offset 484) and sets a flag (508). All that is undone the
 	// moment it shows
 	{
-		static int prev_clip = -1;
-		int *state = w ? (int *)( w + 296 ) : NULL, *phase = w ? (int *)( w + 456 ) : NULL;
+			int *state = w ? (int *)( w + 296 ) : NULL, *phase = w ? (int *)( w + 456 ) : NULL;
 
 		if( vr_in_nogame.value >= 0.5f && w )
 		{
@@ -963,15 +965,15 @@ static void IN_VRWeaponTick( void )
 					w[508] = 0;
 
 				// some throw their rounds out as the reload starts: they are back
-				if( prev_clip > 0 && *(int *)( w + CBW_CLIP ) == 0 )
-					*(int *)( w + CBW_CLIP ) = prev_clip;
+				if( vr_prev_clip > 0 && *(int *)( w + CBW_CLIP ) == 0 )
+					*(int *)( w + CBW_CLIP ) = vr_prev_clip;
 
 				if( Cvar_VariableInteger( "vr_rl_debug" ))
 					Con_Printf( "VR reload: the game started a reload of %s by itself, it was cancelled\n", vr_active_class );
 			}
-			else prev_clip = *(int *)( w + CBW_CLIP );
+			else vr_prev_clip = *(int *)( w + CBW_CLIP );
 		}
-		else prev_clip = -1;
+		else vr_prev_clip = -1;
 	}
 
 	// the magazine was taken out (0 rounds) or put back (what it had): the number the game shows and shoots with
@@ -1341,6 +1343,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_nogame );
 	Cvar_RegisterVariable( &vr_in_switch );
 	Cvar_RegisterVariable( &vr_in_kind );
+	Cvar_RegisterVariable( &vr_in_nobrass );
 	Cvar_RegisterVariable( &vr_in_dl_type );
 	Cvar_RegisterVariable( &vr_in_dr_type );
 	Cvar_RegisterVariable( &vr_in_dl_clip );

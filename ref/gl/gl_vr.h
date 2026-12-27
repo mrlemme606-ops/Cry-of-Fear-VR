@@ -68,8 +68,12 @@ qboolean VR_ClimbHide( void );
 void VR_MuzzleOffset( vec3_t att, const vec3_t f, const vec3_t l, const vec3_t u );
 int VR_GetPvsOrigins( vec3_t out[3] );
 qboolean VR_TwoHandActive( void );
-qboolean VR_GripCutPlane( vec3_t n, vec3_t c );
 qboolean VR_DualCutPlane( vec3_t n, vec3_t c );
+qboolean VR_ArmPlane( vec3_t c, vec3_t n );	// the cut of the arm being drawn, before it is fixed to the wrist
+void VR_ArmClipApply( const float *plane );
+void VR_DualOuterClip( qboolean on );
+void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n );
+qboolean VR_DualScaleInfo( vec3_t origin, float *scale );
 float VR_DualMirrorForced( void );	// -1 = like the game, 0 = never, 1 = always
 qboolean VR_DualDebugWanted( void );
 float VR_DualWristCut( void );	// the arm of the left weapon is cut at the wrist of its model (-1 = off)	// the arm cut of the left weapon of a dual wield
@@ -112,7 +116,6 @@ qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles );
 float VR_GetViewModelScale( void );
 void VR_HideModelMeshes( studiohdr_t *hdr );	// the parts of a model matching vr_vm_hide_tex (the sleeve) are no longer drawn by anyone
 int VR_ViewModelMeshMode( int mesh, const char *texname );	// 0 = draw, 1 = hide, 2 = draw cut off at the wrist
-void VR_ViewModelClip( qboolean on );
 qboolean VR_NoScenePrepare( void );
 void VR_UIProbe( void );
 void VR_KeyWindowAlpha( void );
@@ -123,7 +126,6 @@ qboolean VR_ClearColorWanted( void );
 void VR_ViewModelCutFollow( int side, qboolean valid, const vec3_t wrist, const vec3_t dir );
 qboolean VR_CutFollowWanted( void );
 qboolean VR_CutBoneMatch( int side, const char *bonename );
-qboolean VR_ViewModelClipPlane( float plane[4] );
 qboolean VR_ViewModelFrozen( void );
 qboolean VR_WantBoneDump( const char *modelname );
 qboolean VR_ViewModelBoneHidden( const char *bonename );
@@ -196,9 +198,10 @@ qboolean VR_ReloadNameInList( const char *list, const char *name );
 void VR_ReloadLandSound( int type, const float *pos );
 qboolean VR_ReloadMuteEvents( const char *label );
 qboolean VR_ReloadSpin( float *deg );
-qboolean VR_ReloadSeat( vec3_t pos, const char **bones );
+qboolean VR_ReloadSeat( vec3_t pos );	// the hand drawn from the weapon is to hold its magazine on this spot
+qboolean VR_ReloadMagList( const char **bones );	// the magazine bones of the gun in hand
+void VR_ReloadNoteHeldMag( const vec3_t middle );	// where the magazine in the hand is drawn
 qboolean VR_ReloadExtraDraw( int which, vr_itemdraw_t *out );
-void VR_SetSeatShift( const vec3_t shift );
 typedef struct
 {
 	qboolean	hide;		// draw no left hand at all
@@ -234,7 +237,6 @@ qboolean VR_ReloadIsBoltBone( const char *bonename );
 qboolean VR_ReloadBoltOffset( float off[3], float *rot );	// rot: degrees the bolt handle is turned
 qboolean VR_ReloadWantsIdle( void );
 qboolean VR_ReloadKick( float *back, float *pitch );	// recoil of a shotgun / rifle shot, in place of its animation
-qboolean VR_ReloadGripOffset( float off[3] );	// where the left hand is on a gun held with two hands, from the weapon origin
 void VR_SetKickPass( qboolean on );	// the weapon pose asked for is the drawn one
 qboolean VR_ReloadTwoHandAim( void );
 qboolean VR_ReloadWeaponTwoHanded( void );
