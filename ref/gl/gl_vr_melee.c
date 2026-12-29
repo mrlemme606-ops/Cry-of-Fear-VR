@@ -677,10 +677,12 @@ static void HB_Haptic( int hand, float speed, float scale )
 		static double next_light[2];
 		double now = gp_host ? gp_host->realtime : 0.0;
 
-		if( hand < 0 || hand > 1 || ( now < next_light[hand] && next_light[hand] - now < 1.0 ))
+		int slot = hand == 2 ? 0 : hand;
+
+		if( slot < 0 || slot > 1 || ( now < next_light[slot] && next_light[slot] - now < 1.0 ))
 			return;
 
-		next_light[hand] = now + 0.35;
+		next_light[slot] = now + 0.35;
 	}
 
 	k = bound( 0.0f, ( speed - 1.0f ) / 5.0f, 1.0f ) * scale;
@@ -1135,8 +1137,7 @@ static void HB_HandsTouch( double now, double dt )
 		{
 			float sp = VectorLength( rel );
 
-			HB_Haptic( 0, sp, 0.35f );
-			HB_Haptic( 1, sp, 0.35f );
+			HB_Haptic( 2, sp, 0.35f );	// both hands
 			haptic_next = now + 0.2;
 		}
 	}

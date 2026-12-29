@@ -103,13 +103,7 @@ static CVAR_DEFINE_AUTO( vr_in_shell, "0", 0, "(internal) a round was put into t
 static CVAR_DEFINE_AUTO( vr_in_nobrass, "0", 0, "(internal) a shotgun or rifle worked by hand: the case the game throws out by itself after a shot is not shown" );
 static int vr_prev_clip = -1;	// rounds in the weapon before a reload the game started (it may empty it)
 static CVAR_DEFINE_AUTO( vr_in_kind, "-1", 0, "(internal) the kind of ammo of the weapon in the hand" );
-// the dual wield's pistols, left and right: kind of pistol (0 none), rounds in it, rounds carried for it
-static CVAR_DEFINE_AUTO( vr_in_dl_type, "0", 0, "(internal) dual wield" );
-static CVAR_DEFINE_AUTO( vr_in_dr_type, "0", 0, "(internal) dual wield" );
-static CVAR_DEFINE_AUTO( vr_in_dl_clip, "-1", 0, "(internal) dual wield" );
-static CVAR_DEFINE_AUTO( vr_in_dr_clip, "-1", 0, "(internal) dual wield" );
-static CVAR_DEFINE_AUTO( vr_in_dl_res, "-1", 0, "(internal) dual wield" );
-static CVAR_DEFINE_AUTO( vr_in_dr_res, "-1", 0, "(internal) dual wield" );
+static CVAR_DEFINE_AUTO( vr_in_dl_clip, "-1", 0, "(internal) dual wield: rounds in the left gun, for its muzzle flash" );
 static CVAR_DEFINE_AUTO( vr_in_switch, "0", 0, "(internal) counts weapon switches: the renderer drops muzzle flashes right after one" );
 static CVAR_DEFINE_AUTO( vr_in_nogame, "0", 0, "(internal) a weapon that is reloaded by hand: a reload the game starts on its own is cancelled the moment it starts" );
 static CVAR_DEFINE_AUTO( vr_in_hold, "0", 0, "(internal) the weapon must not start anything of its own (an automatic reload when it runs empty): its next attack time is kept in the future" );
@@ -224,9 +218,6 @@ static int vr_qs_sel;
 static vec3_t vr_qs_start;
 extern void IN_VRMeleeInit( void );
 extern int SV_VRDualState( void );
-extern qboolean SV_VRDualInfo( int type[2], int clip[2], int reserve[2] );
-extern void SV_VRDualSet( int side, int clip, int reserve_delta );
-extern void SV_VRDualCancelReload( const int keep_clip[2] );
 extern void IN_VRMeleeFrame( void );
 static int vr_cur_weapon = -1;
 static double vr_clip_edit_time;	// the clip was changed by the manual reload: the drop in rounds that follows is not a shot
@@ -807,38 +798,6 @@ static void IN_VRWeaponReady_f( void )
 	}
 }
 
-static void IN_VRDualSet_f( void )
-{
-	SV_VRDualSet( Q_atoi( Cmd_Argv( 1 )), Q_atoi( Cmd_Argv( 2 )), Q_atoi( Cmd_Argv( 3 )));
-}
-
-static void IN_VRDualTick( void )
-{
-	static int keep[2];
-	int type[2] = { 0, 0 }, clip[2] = { -1, -1 }, res[2] = { -1, -1 };
-
-	if( vr_in_nogame.value >= 0.5f )
-		SV_VRDualCancelReload( keep );
-
-	if( !SV_VRDualInfo( type, clip, res ))
-		type[0] = type[1] = 0;
-
-	keep[0] = clip[0];
-	keep[1] = clip[1];
-
-	const struct { convar_t *var; int value; } out[] =
-	{
-		{ &vr_in_dl_type, type[0] }, { &vr_in_dr_type, type[1] }, { &vr_in_dl_clip, clip[0] },
-		{ &vr_in_dr_clip, clip[1] }, { &vr_in_dl_res, res[0] }, { &vr_in_dr_res, res[1] },
-	};
-
-	for( int i = 0; i < 6; i++ )
-	{
-		if( (int)out[i].var->value != out[i].value )
-			Cvar_DirectSetValue( out[i].var, (float)out[i].value );
-	}
-}
-
 static void IN_VRWeaponTick( void )
 {
 	static double finish_since, idle_since;
@@ -848,7 +807,16 @@ static void IN_VRWeaponTick( void )
 	int clip = -1;
 
 	w = vr_cur_weapon >= 0 ? IN_VRActiveWeapon( &player ) : NULL;
-	IN_VRDualTick();
+	{
+		// the left gun of a dual wield (weapon_dualweapon keeps its rounds at 1500 in the player): a drop is a shot
+		int left = -1;
+
+		if( SV_VRDualState() == 1 )
+			left = *(int *)((byte *)svgame.edicts[1].pvPrivateData + 1500 );
+
+		if( (int)vr_in_dl_clip.value != left )
+			Cvar_DirectSetValue( &vr_in_dl_clip, (float)left );
+	}
 
 	// which weapon is in hand (the holster system needs to know; empty hands are an empty name)
 	{
@@ -1344,16 +1312,10 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_switch );
 	Cvar_RegisterVariable( &vr_in_kind );
 	Cvar_RegisterVariable( &vr_in_nobrass );
-	Cvar_RegisterVariable( &vr_in_dl_type );
-	Cvar_RegisterVariable( &vr_in_dr_type );
 	Cvar_RegisterVariable( &vr_in_dl_clip );
-	Cvar_RegisterVariable( &vr_in_dr_clip );
-	Cvar_RegisterVariable( &vr_in_dl_res );
-	Cvar_RegisterVariable( &vr_in_dr_res );
 	Cmd_AddCommand( "vr_give", IN_VRGive_f, "(internal) manual reload: rounds into (+) or out of (-) the supply of an ammo kind" );
 	Cmd_AddCommand( "vr_clip", IN_VRClip_f, "(internal) manual reload: rounds into (+) or out of (-) the weapon in the hand" );
 	Cmd_AddCommand( "vr_weapon_ready", IN_VRWeaponReady_f, "(internal) manual reload: the pump / bolt / magazine is done, the weapon can shoot now" );
-	Cmd_AddCommand( "vr_dual_set", IN_VRDualSet_f, "(internal) manual reload of a dual wield: side, rounds in the gun, rounds added to the supply" );
 	Cmd_AddCommand( "vr_dualwield", IN_VRDualWield_f, "vr_dualwield <right weapon> <left weapon>: the game's dual wield, by weapon names" );
 	Cmd_AddCommand( "vr_invdump", IN_VRInvDump_f, "print what is in the six inventory slots of the player" );
 	Cvar_RegisterVariable( &vr_in_padlock );

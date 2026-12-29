@@ -241,7 +241,7 @@ static CVAR_DEFINE_AUTO( vr_lfist_pitch, "0", FCVAR_ARCHIVE, "left fist: extra p
 static CVAR_DEFINE_AUTO( vr_lfist_yaw, "0", FCVAR_ARCHIVE, "left fist: extra yaw (degrees)" );
 static CVAR_DEFINE_AUTO( vr_lfist_roll, "0", FCVAR_ARCHIVE, "left fist: extra roll (degrees)" );
 static CVAR_DEFINE_AUTO( vr_lfist_scale, "1", FCVAR_ARCHIVE, "left fist: size, as a multiple of the size of the right fist" );
-static CVAR_DEFINE_AUTO( vr_lfist_cut, "0", FCVAR_ARCHIVE, "left fist: move the arm cut (units, on top of the right fist's cut)" );
+static CVAR_DEFINE_AUTO( vr_lfist_cut, "-0.4", FCVAR_ARCHIVE, "left fist: move the arm cut (units, on top of the right fist's cut)" );
 static CVAR_DEFINE_AUTO( vr_lhand_model, "models/weapons/switchblade/v_switchblade.mdl", 0, "weapon model whose left arm is used as the left hand" );
 static CVAR_DEFINE_AUTO( vr_lhand_hide_bones, "^r_+grippity+blade", 0, "parts of the left hand model that are not drawn (the right arm and the weapon). Separate with +" );
 static CVAR_DEFINE_AUTO( vr_lh_grip_x, "12", FCVAR_ARCHIVE, "left hand position on the controller: forward" );
@@ -252,7 +252,7 @@ static CVAR_DEFINE_AUTO( vr_lh_yaw, "0", FCVAR_ARCHIVE, "left hand rotation: yaw
 static CVAR_DEFINE_AUTO( vr_lh_roll, "270", FCVAR_ARCHIVE, "left hand rotation: roll degrees" );
 static CVAR_DEFINE_AUTO( vr_lh_flip_roll, "0", FCVAR_ARCHIVE, "set to 1 if the left hand is rolled the wrong way" );
 static CVAR_DEFINE_AUTO( vr_lh_scale, "0.45", FCVAR_ARCHIVE, "size of the left hand" );
-static CVAR_DEFINE_AUTO( vr_lh_arm_cut, "6", FCVAR_ARCHIVE, "where the left arm is cut off, in units behind the hand" );
+static CVAR_DEFINE_AUTO( vr_lh_arm_cut, "6.6", FCVAR_ARCHIVE, "where the left arm is cut off, in units behind the hand" );
 static CVAR_DEFINE_AUTO( vr_lh_cut_pitch, "30", FCVAR_ARCHIVE, "tilt of the left arm cut: pitch degrees" );
 static CVAR_DEFINE_AUTO( vr_lh_cut_yaw, "0", FCVAR_ARCHIVE, "tilt of the left arm cut: yaw degrees" );
 static CVAR_DEFINE_AUTO( vr_vm_cut_pitch, "0", FCVAR_ARCHIVE, "tilt of the weapon hand's arm cut: pitch degrees (saved per weapon)" );
@@ -1972,12 +1972,11 @@ void VR_ViewModelCutFollow( int side, qboolean valid, const vec3_t wrist, const 
 	}
 }
 
-// The weapon model has an arm of its own for the left hand (it shows while the left hand grips the weapon). It has its own cut, fixed
-// to its own wrist: vr_grip_arm_cut units behind the wrist along the forearm, tilted by the pitch / yaw. It does not depend on the
-// controller, and it never cuts the other arm.
-void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n )
+// A cut across the forearm of a model: behind units behind its wrist (bigger = more arm), tilted by pitch / yaw. c = a point of the
+// plane, n = the way towards the hand. It is made from the bones, so it moves with the hand and never depends on the controller
+void VR_ForearmPlane( const vec3_t wrist, const vec3_t elbow, float behind, float pitch, float yaw, vec3_t c, vec3_t n )
 {
-	float cp = DEG2RAD( vr_grip_arm_cut_pitch.value ), cy = DEG2RAD( vr_grip_arm_cut_yaw.value );
+	float cp = DEG2RAD( pitch ), cy = DEG2RAD( yaw );
 	vec3_t dir, side, up, t;
 
 	VectorSubtract( wrist, elbow, dir );
@@ -1996,7 +1995,13 @@ void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n
 	VectorScale( t, cos( cp ), n );
 	VectorMA( n, sin( cp ), up, n );
 	VectorNormalize( n );
-	VectorMA( wrist, -vr_grip_arm_cut.value, dir, c );
+	VectorMA( wrist, -behind, dir, c );
+}
+
+// the weapon model's own left arm (the hand gripping the weapon): cut on ITS wrist, so it never cuts the other arm
+void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n )
+{
+	VR_ForearmPlane( wrist, elbow, vr_grip_arm_cut.value, vr_grip_arm_cut_pitch.value, vr_grip_arm_cut_yaw.value, c, n );
 }
 
 // The plane behind which the arm of the left weapon of a dual wield is cut off (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw), in the
@@ -2649,28 +2654,28 @@ static void VR_CaptureTuneDefaults( void )
 static const char *vr_builtin_profiles[][2] =
 {
 	{ "v_actions", "vr_vm_grip_x -12\nvr_vm_grip_y -20\nvr_vm_grip_z -11\nvr_vm_pitch -70\nvr_vm_yaw 80\nvr_vm_roll -10\nvr_vm_flip_roll 0\nvr_vm_scale 0.19\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n\nvr_hb_x -2.5\nvr_hb_y 2\nvr_hb_z 0\nvr_hb_sx 5\nvr_hb_sy 5\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
-	{ "v_axe", "vr_vm_grip_x 10\nvr_vm_grip_y -6\nvr_vm_grip_z -1\nvr_vm_pitch 40\nvr_vm_yaw 20\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.65\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 6\nvr_rl_grip_x 12\nvr_rl_grip_y -6\nvr_rl_grip_z -8\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 2\nvr_hb_y -0.673873\nvr_hb_z -3\nvr_hb_sx 6.96356\nvr_hb_sy 3.38315\nvr_hb_sz 15.2843\nvr_hb_pitch -20\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
-	{ "v_booklazer", "vr_vm_grip_x 14\nvr_vm_grip_y -8\nvr_vm_grip_z -7\nvr_vm_pitch 40\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 40\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 12\nvr_rl_grip_y 4\nvr_rl_grip_z -7\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 1\nvr_hb_y 8.24962\nvr_hb_z 0\nvr_hb_sx 3\nvr_hb_sy 14\nvr_hb_sz 10\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
+	{ "v_axe", "vr_vm_grip_x 10\nvr_vm_grip_y -6\nvr_vm_grip_z -1\nvr_vm_pitch 40\nvr_vm_yaw 20\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.65\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 6\nvr_rl_grip_x 12\nvr_rl_grip_y -6\nvr_rl_grip_z -8\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 2\nvr_hb_y -0.673873\nvr_hb_z -3\nvr_hb_sx 6.96356\nvr_hb_sy 3.38315\nvr_hb_sz 15.2843\nvr_hb_pitch -20\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
+	{ "v_booklazer", "vr_vm_grip_x 14\nvr_vm_grip_y -8\nvr_vm_grip_z -7\nvr_vm_pitch 40\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 40\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 12\nvr_rl_grip_y 4\nvr_rl_grip_z -7\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 1\nvr_hb_y 8.24962\nvr_hb_z 0\nvr_hb_sx 3\nvr_hb_sy 14\nvr_hb_sz 10\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_branch", "vr_vm_grip_x 13\nvr_vm_grip_y -6.5\nvr_vm_grip_z -8\nvr_vm_pitch 7\nvr_vm_yaw 0\nvr_vm_roll 70\nvr_vm_flip_roll 0\nvr_vm_scale 0.18\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0\nvr_scope_y 0\nvr_scope_z 3\nvr_scope_radius 1.2\nvr_scope_fov 10\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n" },
 	{ "v_camera", "vr_vm_grip_x 10\nvr_vm_grip_y -5\nvr_vm_grip_z -3\nvr_vm_pitch 60\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_aim_pitch 70\nvr_vm_scale 0.02\nvr_hand_pitch 60\nvr_vm_arm_cut 7\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y 0\nvr_rl_grip_z -4\n\nvr_anim_mask 8\n" },
 	{ "v_flare", "vr_vm_grip_x 12\nvr_vm_grip_y -4\nvr_vm_grip_z -5\nvr_vm_pitch 0\nvr_vm_yaw 10\nvr_vm_roll 60\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 7\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_muzzle_x -4\nvr_muzzle_y 2\nvr_muzzle_z -12\n" },
 	{ "v_flashlight", "vr_vm_grip_x 8\nvr_vm_grip_y -4\nvr_vm_grip_z -5\nvr_vm_pitch 100\nvr_vm_yaw 0\nvr_vm_roll 70\nvr_vm_flip_roll 0\nvr_vm_scale 1.2\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 100\nvr_light_yaw 0\nvr_vm_mirror -1\n" },
-	{ "v_famas", "vr_vm_grip_x 9\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch -2\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 14\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 0\nvr_hb_y 0\nvr_hb_z 0\nvr_hb_sx 28.4114\nvr_hb_sy 2.52061\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
-	{ "v_g43", "vr_vm_grip_x 4\nvr_vm_grip_y -1.5\nvr_vm_grip_z -2\nvr_vm_pitch 0\nvr_vm_yaw 2.3\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 8\nvr_rl_grip_x 16\nvr_rl_grip_y 0\nvr_rl_grip_z 0\n" },
-	{ "v_glock", "vr_vm_grip_x 13\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
+	{ "v_famas", "vr_vm_grip_x 9\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch -2\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 5.9\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 30\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 14\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 0\nvr_hb_y 0\nvr_hb_z 0\nvr_hb_sx 28.4114\nvr_hb_sy 2.52061\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
+	{ "v_g43", "vr_vm_grip_x 4\nvr_vm_grip_y -1.5\nvr_vm_grip_z -2\nvr_vm_pitch 0\nvr_vm_yaw 2.3\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5.9\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 30\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 16\nvr_rl_grip_y 0\nvr_rl_grip_z 0\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 0.9\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 8.59874\nvr_hb_y -0.225109\nvr_hb_z -1.04299\nvr_hb_sx 41.605\nvr_hb_sy 3.24977\nvr_hb_sz 7.259\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
+	{ "v_glock", "vr_vm_grip_x 13\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 5.9\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 1.92536\nvr_hb_y -0.007073\nvr_hb_z -2.10038\nvr_hb_sx 9.35443\nvr_hb_sy 2.5\nvr_hb_sz 6.74982\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_lantern", "vr_vm_grip_x 9\nvr_vm_grip_y 3\nvr_vm_grip_z -2\nvr_vm_pitch 20\nvr_vm_yaw 10\nvr_vm_roll 20\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 7\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n\nvr_hb_x -3.4797\nvr_hb_y 3.72992\nvr_hb_z -6.46334\nvr_hb_sx 6\nvr_hb_sy 6\nvr_hb_sz 10\nvr_hb_pitch 55\nvr_hb_yaw 0\nvr_hb_roll 45" },
 	{ "v_m16", "vr_vm_grip_x 6\nvr_vm_grip_y -2.5\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 8\nvr_rl_grip_x 18\nvr_rl_grip_y 0\nvr_rl_grip_z 0\n\nvr_hb_x 7.12818\nvr_hb_y -0.127651\nvr_hb_z 1.6\nvr_hb_sx 38.8224\nvr_hb_sy 3.1589\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
 	{ "v_mobile", "vr_vm_grip_x 8\nvr_vm_grip_y -4\nvr_vm_grip_z 2\nvr_vm_pitch 0\nvr_vm_yaw -60\nvr_vm_roll -40\nvr_vm_flip_roll 0\nvr_vm_scale 0.6\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch -10\nvr_light_yaw -80\nvr_vm_mirror -1\n\nvr_hb_x 0\nvr_hb_y 0\nvr_hb_z -4\nvr_hb_sx 4\nvr_hb_sy 4\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
-	{ "v_mp5", "vr_vm_grip_x 10\nvr_vm_grip_y -4\nvr_vm_grip_z -5\nvr_vm_pitch 5\nvr_vm_yaw -4\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.4\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 40\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 20\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 3.97768\nvr_hb_y 0.991284\nvr_hb_z 1\nvr_hb_sx 20.4295\nvr_hb_sy 3.40648\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
+	{ "v_mp5", "vr_vm_grip_x 10\nvr_vm_grip_y -4\nvr_vm_grip_z -5\nvr_vm_pitch 5\nvr_vm_yaw -4\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.4\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 40\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 20\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_hb_x 3.97768\nvr_hb_y 0.991284\nvr_hb_z 1\nvr_hb_sx 20.4295\nvr_hb_sy 3.40648\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_nightstick", "vr_vm_grip_x 8\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch 95\nvr_vm_yaw -150\nvr_vm_roll -90\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n\nvr_hb_x 3\nvr_hb_y -5\nvr_hb_z -2\nvr_hb_sx 18\nvr_hb_sy 5\nvr_hb_sz 3\nvr_hb_pitch 30\nvr_hb_yaw -110\nvr_hb_roll 0" },
 	{ "v_p345", "vr_vm_grip_x 14\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
 	{ "v_revolver", "vr_vm_grip_x 13\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
-	{ "v_rifle", "vr_vm_grip_x 3\nvr_vm_grip_y -2\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.3\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 10\nvr_rl_grip_x 14\nvr_rl_grip_y -2\nvr_rl_grip_z 0\n\nvr_hb_x 10.5231\nvr_hb_y -0.607044\nvr_hb_z 0\nvr_hb_sx 44.4722\nvr_hb_sy 2.94202\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
-	{ "v_shotgun", "vr_vm_grip_x 5\nvr_vm_grip_y -3\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 7\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_rl_grip_radius 10\nvr_rl_grip_x 20\nvr_rl_grip_y -4\nvr_rl_grip_z 0\n\nvr_hb_x 6.6\nvr_hb_y -0.4\nvr_hb_z 0\nvr_hb_sx 36.9664\nvr_hb_sy 2.5\nvr_hb_sz 2\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
+	{ "v_rifle", "vr_vm_grip_x 3\nvr_vm_grip_y -2\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.3\nvr_hand_pitch 60\nvr_vm_arm_cut 5.2\nvr_vm_cut_pitch 30\nvr_vm_cut_yaw 30\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 10\nvr_rl_grip_x 14\nvr_rl_grip_y -2\nvr_rl_grip_z 0\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 10.5231\nvr_hb_y -0.607044\nvr_hb_z 0\nvr_hb_sx 44.4722\nvr_hb_sy 2.94202\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
+	{ "v_shotgun", "vr_vm_grip_x 5\nvr_vm_grip_y -3\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 10\nvr_vm_cut_yaw 40\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 10\nvr_rl_grip_x 20\nvr_rl_grip_y -4\nvr_rl_grip_z 0\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 6.6\nvr_hb_y -0.4\nvr_hb_z 0\nvr_hb_sx 36.9664\nvr_hb_sy 2.5\nvr_hb_sz 2\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_sledgehammer", "vr_vm_grip_x 11\nvr_vm_grip_y -6\nvr_vm_grip_z -3\nvr_vm_pitch 40\nvr_vm_yaw 0\nvr_vm_roll -40\nvr_vm_flip_roll 0\nvr_vm_scale 0.6\nvr_hand_pitch 60\nvr_vm_arm_cut 7\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_rl_grip_radius 8\nvr_rl_grip_x 12\nvr_rl_grip_y 0\nvr_rl_grip_z -6\n\nvr_hb_x -0.700295\nvr_hb_y 2.93128\nvr_hb_z -1.80988\nvr_hb_sx 8.38541\nvr_hb_sy 4\nvr_hb_sz 14.5358\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 40" },
 	{ "v_switchblade", "vr_vm_grip_x 12\nvr_vm_grip_y -3\nvr_vm_grip_z -4.5\nvr_vm_pitch 0\nvr_vm_yaw 20\nvr_vm_roll 70\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n" },
 	{ "v_syringe", "vr_vm_grip_x 13\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch 50\nvr_vm_yaw 20\nvr_vm_roll 70\nvr_vm_flip_roll 0\nvr_vm_scale 0.7\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n" },
-	{ "v_vp70", "vr_vm_grip_x 16\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 10\nvr_rl_grip_x 16\nvr_rl_grip_y -4\nvr_rl_grip_z -4\n" },
+	{ "v_vp70", "vr_vm_grip_x 16\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 20\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 10\nvr_rl_grip_x 16\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x -6.06775\nvr_hb_y -0.349733\nvr_hb_z -2.39412\nvr_hb_sx 24.1243\nvr_hb_sy 2.5\nvr_hb_sz 6.96905\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_wheelchair_browning", "vr_vm_grip_x 17\nvr_vm_grip_y -4\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw -10\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.7\nvr_hand_pitch 60\nvr_vm_arm_cut 6\n" },
 };
 
@@ -3549,6 +3554,17 @@ void VR_DrawDualWeapon( void )
 		VR_DualOuterClip( false );
 	}
 
+	// a shot: the left gun has a round less (the game's own draw of it does not tell us its animation)
+	{
+		static int had = -1;
+		int has = (int)gEngfuncs.pfnGetCvarFloat( "vr_in_dl_clip" );
+
+		if( had > 0 && has >= 0 && has < had && had - has <= 2 )
+			vr_dual_flash_until = ( gp_cl ? gp_cl->time : 0.0 ) + 0.07;
+
+		had = has;
+	}
+
 	R_StudioSetDualPose( false, model, origin, vang );
 	R_StudioForceBuiltin( false );
 
@@ -3562,6 +3578,14 @@ void VR_DrawDualWeapon( void )
 	pglPopAttrib();
 	pglDepthMask( GL_TRUE );
 	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	// the game drew the left weapon itself and cut its arm with the plane: close the hole
+	if( !drew_self && wrote && ( vr_dual_plane.value != 0.0f || vr_dual_clip_all.value != 0.0f ))
+	{
+		VR_SetDualPass( true );
+		VR_CofDualCap( origin, vang, model );
+		VR_SetDualPass( false );
+	}
 
 	if( vr_dual_debug.value )
 	{
@@ -5019,7 +5043,7 @@ void VR_EndScopePass( void )
 #define VR_SCOPE_SEGS	40
 
 // the round lens at the eyepiece, drawn in the eye's own pass
-static void VR_DrawScopeLens( void )
+void VR_DrawScopeLens( void )
 {
 	float proj[16], view[16], r = vr_scope_radius.value;
 	vec3_t c, a, b;
@@ -5635,7 +5659,6 @@ void VR_EndEyePass( int eye )
 		pglGetIntegerv( GL_VIEWPORT, vr.dbg_viewport[eye & 1] );
 
 	VR_DrawTestScene();
-	VR_DrawScopeLens();
 	VR_DrawHands();
 	VR_DrawQuickSlots();
 

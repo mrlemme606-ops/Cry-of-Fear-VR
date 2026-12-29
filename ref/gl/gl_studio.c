@@ -217,6 +217,7 @@ static cl_entity_t vr_lhand_ent;	// the universal left hand
 static cl_entity_t vr_shell_ent;	// the shotgun shell in the left hand (manual reload)
 static float r_vr_shell_len;	// how long the cartridge being drawn really is, in units (0 = go by the model's name)
 static const vr_itemdraw_t *r_vr_item;	// a dropped or held magazine / round being drawn
+static qboolean r_vr_capghost;	// working out the cap of the dual wield's left arm
 static CVAR_DEFINE_AUTO( vr_cut_cap, "1", FCVAR_ARCHIVE, "close the cut-off arm with a cap made from the outline of the cut" );
 static CVAR_DEFINE_AUTO( vr_rl_round_flip, "0", FCVAR_ARCHIVE, "1 = loose and loaded rounds point the other way" );
 static float r_vr_shell_scale;
@@ -2479,42 +2480,9 @@ static void R_VRSeatRotation( int bone, float w )
 
 static qboolean R_VRVertCentre( const char *list, vec3_t out );
 
-static void R_VRSeatHand( void )
+// turn and move every bone of the hand
+static void R_VRSeatApply( void )
 {
-	const char *list;
-	vec3_t at, mid;
-	double now = gp_host->realtime;
-	float w;
-
-	vr_seat_turned = false;
-
-	if( !VR_ReloadMagList( &list ) || !R_VRVertCentre( list, mid ))
-	{
-		vr_seat_since = 0.0;
-		return;
-	}
-
-	VR_ReloadNoteHeldMag( mid );	// where the magazine you see is: that is what you aim with
-
-	if( !VR_ReloadSeat( at ))
-	{
-		vr_seat_since = 0.0;
-		return;
-	}
-
-	// it eases into line
-	if( vr_seat_since <= 0.0 || now < vr_seat_since )
-		vr_seat_since = now;
-
-	w = bound( 0.0f, (float)( now - vr_seat_since ) / 0.12f, 1.0f );
-	R_VRSeatRotation( R_VRBoneInList( list ), w );
-	VectorCopy( mid, vr_seat_from );
-
-	for( int k = 0; k < 3; k++ )
-		vr_seat_to[k] = mid[k] + ( at[k] - mid[k] ) * w;
-
-	vr_seat_turned = true;
-
 	for( int b = 0; b < m_pStudioHeader->numbones; b++ )
 	{
 		for( int m = 0; m < 2; m++ )
@@ -2541,6 +2509,79 @@ static void R_VRSeatHand( void )
 			}
 		}
 	}
+}
+
+static void R_VRSeatHand( void )
+{
+	const char *list;
+	vec3_t at, mid, move;
+	double now = gp_host->realtime;
+	qboolean snap = false;
+	float w;
+
+	vr_seat_turned = false;
+
+	// a round on its way in: the hand and the round turn together
+	{
+		float rot[3][3];
+		vec3_t pivot, to;
+
+		if( VR_ReloadHandTurn( rot, pivot, to ))
+		{
+			memcpy( vr_seat_rot, rot, sizeof( vr_seat_rot ));
+			VectorCopy( pivot, vr_seat_from );
+			VectorCopy( to, vr_seat_to );
+			vr_seat_turned = true;
+			R_VRSeatApply();
+			return;
+		}
+	}
+
+	// the magazine where you want it in that hand
+	if( VR_ReloadMagList( &list ) && VR_ReloadMagMove( move ))
+	{
+		const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+
+		for( int b = 0; b < m_pStudioHeader->numbones; b++ )
+		{
+			if( !VR_ReloadNameInList( list, bones[b].name ))
+				continue;
+
+			for( int k = 0; k < 3; k++ )
+			{
+				g_studio.bonestransform[b][k][3] += move[k];
+				g_studio.lighttransform[b][k][3] += move[k];
+			}
+		}
+	}
+
+	if( !VR_ReloadMagList( &list ) || !R_VRVertCentre( list, mid ))
+	{
+		vr_seat_since = 0.0;
+		return;
+	}
+
+	VR_ReloadNoteHeldMag( mid );	// where the magazine you see is: that is what you aim with
+
+	if( !VR_ReloadSeat( at, &snap ))
+	{
+		vr_seat_since = 0.0;
+		return;
+	}
+
+	// it eases into line
+	if( vr_seat_since <= 0.0 || now < vr_seat_since )
+		vr_seat_since = now;
+
+	w = snap ? 1.0f : bound( 0.0f, (float)( now - vr_seat_since ) / 0.12f, 1.0f );
+	R_VRSeatRotation( R_VRBoneInList( list ), w );
+	VectorCopy( mid, vr_seat_from );
+
+	for( int k = 0; k < 3; k++ )
+		vr_seat_to[k] = mid[k] + ( at[k] - mid[k] ) * w;
+
+	vr_seat_turned = true;
+	R_VRSeatApply();
 }
 
 // the middle of the mesh of some bones, as they are now
@@ -2638,34 +2679,6 @@ static void R_VRTurnBone( int b, const vec3_t pivot, float deg )
 	}
 }
 
-// the dual wield's pistols: a slide held open. side 0 = left, 1 = right
-static void R_VRDualBones( int side )
-{
-	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
-	byte moved[MAXSTUDIOBONES] = { 0 };
-
-	for( int b = 0; b < m_pStudioHeader->numbones && b < MAXSTUDIOBONES; b++ )
-	{
-		float back = 0.0f;
-		vec3_t off, woff;
-
-		if( bones[b].parent >= 0 && bones[b].parent < b && moved[bones[b].parent] )
-			back = moved[bones[b].parent] * 0.1f;
-		else if( !VR_DualSlideBack( side, bones[b].name, &back ))
-			continue;
-
-		moved[b] = (byte)bound( 1.0f, back * 10.0f, 255.0f );
-		VectorSet( off, -back, 0.0f, 0.0f );
-		Matrix3x4_VectorRotate( g_studio.rotationmatrix, off, woff );
-
-		for( int k = 0; k < 3; k++ )
-		{
-			g_studio.bonestransform[b][k][3] += woff[k];
-			g_studio.lighttransform[b][k][3] += woff[k];
-		}
-	}
-}
-
 static void R_VRAdjustBones( void )
 {
 	mstudiobone_t *pbones;
@@ -2693,16 +2706,9 @@ static void R_VRAdjustBones( void )
 		return;
 	}
 
-	if( r_dual_self )
-	{
-		R_VRDualBones( 0 );
-		return;
-	}
-
 	if( !r_vr_viewmodel || RI.currententity != tr.viewent )
 		return;
 
-	R_VRDualBones( 1 );
 	VR_CenterFinish();
 
 	// where the magazine sits in this gun, for the hand that brings one
@@ -3241,12 +3247,14 @@ static qboolean R_VRIdleBone( int bone, matrix3x4 out )
 // a plane (point c, direction n) that was meant for the idle pose goes along with the bone
 static void R_VRWeld( int bone, vec3_t c, vec3_t n )
 {
+	const char *model = tr.viewent && tr.viewent->model ? tr.viewent->model->name : "";
 	matrix3x4 ref;
 	const float (*cur)[4];
 	vec3_t d, lc, ln, outc, outn;
 	float s2;
 
-	if( bone < 0 || !R_VRIdleBone( bone, ref ))
+	// the empty fist is shown in an animation of its own, far from its idle
+	if( bone < 0 || Q_stristr( model, "v_actions" ) || !R_VRIdleBone( bone, ref ))
 		return;
 
 	cur = (const float (*)[4])g_studio.bonestransform[bone];
@@ -3271,8 +3279,13 @@ static void R_VRWeld( int bone, vec3_t c, vec3_t n )
 		outn[k] = cur[k][0] * ln[0] + cur[k][1] * ln[1] + cur[k][2] * ln[2];
 	}
 
-	VectorCopy( outc, c );
 	VectorNormalize( outn );
+
+	// an animation moves the wrist a little. a big jump means the reference does not fit this pose: stay where you set it
+	if( VectorDistance( outc, c ) > 4.0f || DotProduct( outn, n ) < 0.7f )
+		return;
+
+	VectorCopy( outc, c );
 	VectorCopy( outn, n );
 }
 
@@ -3354,7 +3367,7 @@ static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 {
 	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
 	int wrist[2] = { -1, -1 }, hold, off;
-	vec3_t hand, hf, hl, hu, c, n;
+	vec3_t c, n;
 
 	// the wrists that are shown, by class
 	for( int b = 0; b < nb; b++ )
@@ -3365,19 +3378,12 @@ static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 			wrist[cls] = b;
 	}
 
-	// the arm that holds the weapon is the one whose wrist is at the right controller (a mirrored weapon swaps them)
-	hold = wrist[0] >= 0 ? 0 : 1;
+	// the arm that holds the weapon: the right one, the left one on a weapon drawn mirrored. it does not change from one moment to
+	// the next, however close the other hand comes
+	hold = VR_ViewModelMirror() ? 1 : 0;
 
-	if( wrist[0] >= 0 && wrist[1] >= 0 && VR_GetHandBasis( 1, hand, hf, hl, hu ))
-	{
-		vec3_t a, b;
-
-		R_VRBoneOrigin( wrist[0], a );
-		R_VRBoneOrigin( wrist[1], b );
-
-		if( VectorDistance( b, hand ) < VectorDistance( a, hand ))
-			hold = 1;
-	}
+	if( wrist[hold] < 0 )
+		hold = !hold;
 
 	off = !hold;
 
@@ -3457,14 +3463,26 @@ static void R_StudioDrawPoints( void )
 	g_studio.vr_filter = false;
 
 	qboolean dualdraw = R_StudioIsDualDraw();
-	// is this a drawing with an arm that may be cut off?
-	qboolean vr_capping = vr_cut_cap.value && (( r_vr_viewmodel && ( RI.currententity == tr.viewent || RI.currententity == &vr_lhand_ent )) || dualdraw );
+	// is this a drawing with an arm that may be cut off? and is the hole to be closed?
+	qboolean vr_cutting = ( r_vr_viewmodel && ( RI.currententity == tr.viewent || RI.currententity == &vr_lhand_ent )) || dualdraw;
+	qboolean vr_capping = vr_cut_cap.value && ( vr_cutting || r_vr_capghost );
 
 	vr_ncaps = 0;
 
 	vr_armcut_t armcut[2];
 
 	memset( armcut, 0, sizeof( armcut ));
+
+	if( r_vr_capghost )
+	{
+		vec3_t c, n;
+
+		if( R_VRControllerPlane( c, n ))
+		{
+			R_VRSetCut( &armcut[0], c, n );
+			armcut[1] = armcut[0];
+		}
+	}
 
 	qboolean itemdraw = r_vr_item && r_vr_item->bones[0] && RI.currententity == &vr_shell_ent;
 
@@ -3492,10 +3510,6 @@ static void R_StudioDrawPoints( void )
 			else
 			{
 				bonehide[b] = VR_ViewModelBoneHidden( vrbones[b].name );
-
-				if(( dualdraw && VR_DualMagGone( 0, vrbones[b].name ))
-					|| ( !dualdraw && RI.currententity == tr.viewent && VR_DualMagGone( 1, vrbones[b].name )))
-					bonehide[b] = 1;
 			}
 
 			nhidden += bonehide[b] ? 1 : 0;
@@ -3584,12 +3598,13 @@ static void R_StudioDrawPoints( void )
 			// The arm of the left weapon of a dual wield is cut at the wrist of its MODEL, by bones: the sleeve is never drawn, and
 			// neither is anything of the arm that comes before the hand (bones that are not the wrist or under it). This does not depend on
 			// where the controller is or how the weapon is turned, so it cannot miss. vr_dual_wrist = units of forearm left in front
-			byte armhide[MAXSTUDIOBONES];
+			byte armhide[MAXSTUDIOBONES], armkeep[MAXSTUDIOBONES];
 			int wristbone[2] = { -1, -1 };	// 0 = bones starting with l_, 1 = r_
 			vec3_t wristpos[2], wristdir[2];
 			float wristcut = dualdraw ? VR_DualWristCut() : -1.0f;
 
 			memset( armhide, 0, sizeof( armhide ));
+			memset( armkeep, 0, sizeof( armkeep ));
 
 			if( dualdraw )
 			{
@@ -3629,6 +3644,32 @@ static void R_StudioDrawPoints( void )
 						VectorNormalize( wristdir[side] );
 					}
 
+					for( int b = 0; b < nb; b++ )
+					{
+						int s2 = !Q_strnicmp( vrbones[b].name, "l_", 2 ) ? 0 : ( !Q_strnicmp( vrbones[b].name, "r_", 2 ) ? 1 : -1 );
+						int p = b;
+						qboolean under = false;
+
+						if( s2 != side )
+							continue;
+
+						for( int guard = 0; p >= 0 && p < nb && guard < MAXSTUDIOBONES; guard++ )
+						{
+							if( p == wb )
+							{
+								under = true;
+								break;
+							}
+
+							p = vrbones[p].parent;
+						}
+
+						// before the hand: hidden (a little of the forearm may stay, see below)
+						if( !under && wristcut >= 0.0f )
+						{
+							if( !armhide[b] ) armkeep[b] = 1;	// = "arm bone before the wrist", decided vertex by vertex
+						}
+					}
 				}
 
 				if( VR_DualDebugWanted( ))
@@ -3644,6 +3685,9 @@ static void R_StudioDrawPoints( void )
 				}
 			}
 
+			vec3_t dn, dc;
+			qboolean dcut = dualdraw && wristcut < 0.0f && VR_DualCutPlane( dn, dc );	// no wrist found: the old plane
+
 			for( int i = 0; i < numverts; i++ )
 			{
 				int pb = pvertbone[i];
@@ -3652,9 +3696,39 @@ static void R_StudioDrawPoints( void )
 				vr_cutvert[i] = 0;
 				vr_vclass[i] = ( pb < nb && !Q_strnicmp( vrbones[pb].name, "l_", 2 ));
 
-				// the sleeve of the left weapon of a dual wield is never drawn
-				if( dualdraw && !g_studio.vr_hidden[i] && pb < nb && armhide[pb] )
-					g_studio.vr_hidden[i] = vr_cutvert[i] = 1;
+				if( dualdraw && !g_studio.vr_hidden[i] && pb < nb )
+				{
+					// the sleeve of the left weapon, and whatever of the arm is before the wrist
+					if( armhide[pb] )
+						g_studio.vr_hidden[i] = 1;
+					else if( wristcut >= 0.0f )
+					{
+						for( int side = 0; side < 2; side++ )
+						{
+							vec3_t d;
+
+							if( armkeep[pb] != side + 1 || wristbone[side] < 0 )
+								continue;
+
+							VectorSubtract( g_studio.verts[i], wristpos[side], d );
+
+							if( DotProduct( d, wristdir[side] ) < -wristcut )
+								g_studio.vr_hidden[i] = 1;
+						}
+					}
+
+					if( dcut && !g_studio.vr_hidden[i] && ( !Q_strnicmp( vrbones[pb].name, "l_", 2 ) || !Q_strnicmp( vrbones[pb].name, "r_", 2 )))
+					{
+						vec3_t d;
+
+						VectorSubtract( g_studio.verts[i], dc, d );
+
+						if( DotProduct( d, dn ) < 0.0f )
+							g_studio.vr_hidden[i] = 1;
+					}
+
+					vr_cutvert[i] = g_studio.vr_hidden[i];	// the cap is made along these
+				}
 
 				vr_basehide[i] = g_studio.vr_hidden[i];
 			}
@@ -3669,16 +3743,6 @@ static void R_StudioDrawPoints( void )
 					R_VRSetCut( &armcut[0], c, n );
 					armcut[1] = armcut[0];
 				}
-
-				// at the wrist of the model, if it has one (wristbone 0 = l_, 1 = r_)
-				for( int side = 0; side < 2 && wristcut >= 0.0f; side++ )
-				{
-					if( wristbone[side] < 0 )
-						continue;
-
-					VectorMA( wristpos[side], -wristcut, wristdir[side], c );
-					R_VRSetCut( &armcut[side == 0 ? 1 : 0], c, wristdir[side] );
-				}
 			}
 			else if( RI.currententity == tr.viewent )
 			{
@@ -3688,9 +3752,29 @@ static void R_StudioDrawPoints( void )
 			{
 				vec3_t c, n;
 
-				if( VR_ArmPlane( c, n ))
+				float cv, cp, cy;
+				int wr = -1;
+
+				for( int b = 0; b < nb && wr < 0; b++ )
 				{
-					R_VRSeatPlane( c, n );	// the hand holding a magazine at the gun was turned: so is its cut
+					if( !bonehide[b] && VR_CutBoneMatch( 1, vrbones[b].name ))
+						wr = b;
+				}
+
+				if( wr >= 0 && vrbones[wr].parent >= 0 && VR_ReloadWeaponHandCut( &cv, &cp, &cy ))
+				{
+					// the bones are already turned to the gun's well: so is this cut
+					vec3_t w, elbow;
+
+					R_VRBoneOrigin( wr, w );
+					R_VRBoneOrigin( vrbones[wr].parent, elbow );
+					VR_ForearmPlane( w, elbow, cv, cp, cy, c, n );
+					R_VRSetCut( &armcut[0], c, n );
+					armcut[1] = armcut[0];
+				}
+				else if( VR_ArmPlane( c, n ))
+				{
+					R_VRSeatPlane( c, n );	// the hand with a round at the gun was turned: so is its cut
 					R_VRSetCut( &armcut[0], c, n );
 					armcut[1] = armcut[0];
 				}
@@ -3837,10 +3921,16 @@ static void R_StudioDrawPoints( void )
 
 		R_StudioSetupSkin( m_pStudioHeader, pskinref[pmesh->skinref] );
 
-		qboolean vr_armmesh = vr_capping && g_studio.vr_filter && ( armcut[0].on || armcut[1].on )
+		qboolean vr_armmesh = vr_cutting && g_studio.vr_filter && ( armcut[0].on || armcut[1].on )
 			&& ( vr_mesh_mode == 2 || ( dualdraw && R_VRArmMesh( ptricmds )));
 
-		if( vr_armmesh )
+		// the left weapon the game draws itself: nothing is drawn here, only the outline of its cut arm is collected
+		if( r_vr_capghost )
+		{
+			if( vr_capping && R_VRArmMesh( ptricmds ) && armcut[0].on )
+				R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[0].eq );
+		}
+		else if( vr_armmesh )
 		{
 			// one pass for each arm when their cuts differ, so neither plane can cut into the other arm
 			int passes = memcmp( &armcut[0], &armcut[1], sizeof( armcut[0] )) ? 2 : 1;
@@ -3858,7 +3948,8 @@ static void R_StudioDrawPoints( void )
 				g_studio.numelems = savedelems;
 				R_VRApplyCut( &armcut[p] );
 				R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
-				R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[p].on ? armcut[p].eq : NULL );
+				if( vr_capping )
+					R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[p].on ? armcut[p].eq : NULL );
 			}
 
 			if( passes == 2 )
@@ -3894,9 +3985,6 @@ static void R_StudioDrawPoints( void )
 	if( vr_capping )
 		R_VRCapDraw();
 
-	// the plane around the whole draw of the left weapon stays on for what is still to come
-	if( dualdraw )
-		VR_DualOuterClip( true );
 }
 
 /*
@@ -5441,7 +5529,7 @@ static void R_StudioDrawModelInternal2( cl_entity_t *e, int flags )
 		else R_StudioDrawModel( flags );
 	}
 	else if( unlikely( r_studio_builtin_renderer.value ) || r_vr_viewmodel || r_force_builtin || r_sky_scale > 0.0f
-		|| ( !e->player && R_VRIsShellModel( e->model ) && VR_IsActive( )))
+		|| r_vr_capghost || ( !e->player && R_VRIsShellModel( e->model ) && VR_IsActive( )))
 	{
 		if( e->player )
 			R_StudioDrawPlayer( flags, R_StudioGetPlayerState( e->index - 1 ));
@@ -5938,6 +6026,33 @@ and R_StudioSetDualPose( true ) is on: the pose, the held idle, the hidden bones
 same code that draws the right hand's weapon.
 =================
 */
+// the cap over the cut arm of the left weapon when the game draws that weapon itself: the same model in the same pose is worked
+// through here without drawing it, and only the cap is drawn
+void R_VRDrawDualCap( cl_entity_t *e, qboolean mirror )
+{
+	cl_entity_t *saved_ent = RI.currententity;
+	model_t *saved_model = RI.currentmodel;
+	float saved_blend = tr.blend;
+	qboolean saved_flip = tr.fFlipViewModel;
+
+	if( !vr_cut_cap.value || !e || !e->model || e->model->type != mod_studio )
+		return;
+
+	RI.currententity = e;
+	RI.currentmodel = e->model;
+	tr.blend = 1.0f;
+	tr.fFlipViewModel = mirror;
+	r_vr_capghost = true;
+	R_StudioSetupTimings();
+	R_StudioDrawModelInternal( e, STUDIO_RENDER );
+	r_vr_capghost = false;
+
+	RI.currententity = saved_ent;
+	RI.currentmodel = saved_model;
+	tr.blend = saved_blend;
+	tr.fFlipViewModel = saved_flip;
+}
+
 qboolean R_StudioDrawDualEntity( cl_entity_t *e, const char *modelname, qboolean mirror, qboolean playing )
 {
 	cl_entity_t *saved_ent = RI.currententity;
@@ -6235,6 +6350,7 @@ void R_DrawViewModel( void )
 		// places at once while the gun moved
 		VR_ReloadZoneFlush();
 
+		VR_DrawScopeLens();
 		R_VRDrawLeftHand();
 		R_VRDrawItems();
 		R_VRDrawHolsters();

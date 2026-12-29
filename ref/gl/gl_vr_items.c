@@ -2,8 +2,8 @@
 gl_vr_items.c - magazines and rounds that are out of a gun: falling, lying on the floor, and picked up again
 Cry of Fear VR project
 
-A magazine keeps the rounds that were in it. Anything on the floor stays there for vr_rl_item_life seconds. What is still there then
-(or when the level changes) goes back into your supply (vr_rl_item_return 1), so an accident never costs ammo for good.
+A magazine keeps the rounds that were in it. Anything on the floor stays there for vr_rl_item_life seconds, so that something dropped
+by accident can be picked up. After that (or when the level changes) it is gone.
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -17,7 +17,6 @@ the Free Software Foundation, either version 3 of the License, or
 #define SLIDE_TIME	0.14f		// an ejected magazine takes this long to leave the gun
 
 static CVAR_DEFINE_AUTO( vr_rl_item_life, "60", FCVAR_ARCHIVE, "seconds a dropped magazine or round stays on the floor" );
-static CVAR_DEFINE_AUTO( vr_rl_item_return, "1", FCVAR_ARCHIVE, "1 = the rounds of a magazine that disappears from the floor go back into your supply. 0 = they are lost" );
 static CVAR_DEFINE_AUTO( vr_rl_pickup_radius, "10", FCVAR_ARCHIVE, "how close your left hand has to be to a dropped magazine or round to pick it up" );
 
 static struct vr_world_item_s
@@ -37,19 +36,7 @@ static double items_time;
 void VR_ItemsInit( void )
 {
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_item_life );
-	gEngfuncs.Cvar_RegisterVariable( &vr_rl_item_return );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_pickup_radius );
-}
-
-static void Item_Return( struct vr_world_item_s *w )
-{
-	char cmd[64];
-
-	if( !vr_rl_item_return.value || w->it.unlimited || w->it.kind < 0 || w->it.rounds <= 0 )
-		return;
-
-	Q_snprintf( cmd, sizeof( cmd ), "vr_give %d %d\n", w->it.kind, w->it.rounds );
-	gEngfuncs.Cbuf_AddText( cmd );
 }
 
 // turn three axes around a world axis (radians)
@@ -107,9 +94,6 @@ int VR_ItemSpawn( const vr_item_t *it, const vec3_t org, const vec3_t vel, const
 		}
 	}
 
-	if( items[slot].live )
-		Item_Return( &items[slot] );
-
 	memset( &items[slot], 0, sizeof( items[0] ));
 	items[slot].live = true;
 	items[slot].it = *it;
@@ -156,17 +140,12 @@ void VR_ItemSlideFrame( const vec3_t from, const vec3_t dir )
 	}
 }
 
-void VR_ItemsClear( qboolean give_back )
+void VR_ItemsClear( void )
 {
 	int i;
 
 	for( i = 0; i < VR_MAX_ITEMS; i++ )
-	{
-		if( items[i].live && give_back )
-			Item_Return( &items[i] );
-
 		items[i].live = false;
-	}
 }
 
 void VR_ItemsUpdate( void )
@@ -174,11 +153,9 @@ void VR_ItemsUpdate( void )
 	const char *map = WORLDMODEL ? WORLDMODEL->name : "";
 	int i;
 
-	// a loaded save (the clock went back): the save knows its own ammo, nothing is given. A new level: the rounds come along
-	if( gp_cl->time < items_time - 0.5 )
-		VR_ItemsClear( false );
-	else if( items_map[0] && map[0] && Q_stricmp( map, items_map ))
-		VR_ItemsClear( true );
+	// another level, or a loaded save (the clock went back): what lay around stays behind
+	if( gp_cl->time < items_time - 0.5 || ( items_map[0] && map[0] && Q_stricmp( map, items_map )))
+		VR_ItemsClear();
 
 	items_time = gp_cl->time;
 
@@ -197,7 +174,6 @@ void VR_ItemsUpdate( void )
 
 		if( gp_cl->time > w->die )
 		{
-			Item_Return( w );
 			w->live = false;
 			continue;
 		}

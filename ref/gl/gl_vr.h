@@ -43,6 +43,10 @@ void VR_CofLadderInfo( char *out, size_t size );
 qboolean VR_CofDualRaw( void );
 qboolean VR_CofSlotName( int slot, char *out, size_t size );
 qboolean VR_CofDrawDual( const float *origin, const float *pitch_yaw_roll );
+void VR_CofDualCap( const float *origin, const float *pitch_yaw_roll, const char *modelname );
+void R_VRDrawDualCap( cl_entity_t *e, qboolean mirror );
+void VR_DrawScopeLens( void );
+void VR_ForearmPlane( const vec3_t wrist, const vec3_t elbow, float behind, float pitch, float yaw, vec3_t c, vec3_t n );
 qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, const char *modelname );	// the same, drawn by our own studio renderer
 void VR_DrawDualWeapon( void );
 float VR_CofDepthMax( void );
@@ -176,7 +180,7 @@ typedef struct
 
 void VR_ItemsInit( void );
 void VR_ItemsUpdate( void );
-void VR_ItemsClear( qboolean give_back );
+void VR_ItemsClear( void );
 int VR_ItemSpawn( const vr_item_t *it, const vec3_t org, const vec3_t vel, const vec3_t axes[3] );
 void VR_ItemStartSlide( int idx, const vec3_t from, const vec3_t dir, float len );
 void VR_ItemSlideFrame( const vec3_t from, const vec3_t dir );
@@ -185,20 +189,15 @@ qboolean VR_ItemTake( int idx, vr_item_t *out );
 void VR_ItemDrawSetup( const vr_item_t *it, const vec3_t org, const vec3_t axes[3], vr_itemdraw_t *out );
 qboolean VR_ItemDraw( int idx, vr_itemdraw_t *out );
 
-// the dual wield's pistols (gl_vr_dual.c)
-qboolean VR_DualManaged( void );
-void VR_DualTick( int buttons, int pressed, const vec3_t head, float head_yaw, int *mask, qboolean *noswing );
-void VR_DualInit( void );
-qboolean VR_DualSlideBack( int side, const char *bonename, float *back );	// is this bone of a dual wield's model a slide held open?
-qboolean VR_DualMagGone( int side, const char *bonename );
-
 // manual reloading (gl_vr_reload.c)
-qboolean VR_ReloadPistolBones( int type, const char **mag, const char **slide, float *travel );
 qboolean VR_ReloadNameInList( const char *list, const char *name );
 void VR_ReloadLandSound( int type, const float *pos );
 qboolean VR_ReloadMuteEvents( const char *label );
 qboolean VR_ReloadSpin( float *deg );
-qboolean VR_ReloadSeat( vec3_t pos );	// the hand drawn from the weapon is to hold its magazine on this spot
+qboolean VR_ReloadSeat( vec3_t pos, qboolean *snap );	// the hand drawn from the weapon is to hold its magazine on this spot
+qboolean VR_ReloadWeaponHandCut( float *cut, float *pitch, float *yaw );
+qboolean VR_ReloadMagMove( vec3_t move );
+qboolean VR_ReloadHandTurn( float rot[3][3], vec3_t pivot, vec3_t to );	// a round on its way in turns the hand that holds it
 qboolean VR_ReloadMagList( const char **bones );	// the magazine bones of the gun in hand
 void VR_ReloadNoteHeldMag( const vec3_t middle );	// where the magazine in the hand is drawn
 qboolean VR_ReloadExtraDraw( int which, vr_itemdraw_t *out );

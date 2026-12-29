@@ -1637,6 +1637,57 @@ found_label:
 // The left weapon of a dual wield drawn by our own studio renderer (R_StudioDrawDualEntity). It is drawn from a COPY of the game's
 // entity for it, which is never given back: the game's entity is not touched, so nothing fights over its animation, and the
 // pose, the animation and the mirroring are decided here, in one place, every time
+// the cap over the cut arm of the left weapon the game drew itself: the same entity, pose and animation as it used
+void VR_CofDualCap( const float *origin, const float *pitch_yaw_roll, const char *modelname )
+{
+#if defined( _WIN32 )
+	static cl_entity_t copy;
+	cl_entity_t *game;
+	model_t *dm;
+	qboolean mirror = true;
+	float forced = VR_DualMirrorForced();
+
+	if( !cof.ok || !cof.dual_ok || !cof.ent_ok || *cof.dualmode != 3 )
+		return;
+
+	dm = gEngfuncs.Mod_ForName( modelname, false, true );
+
+	if( !dm || dm->type != mod_studio )
+		return;
+
+	game = ( cl_entity_t * )((byte *)cof.ent_a - offsetof( cl_entity_t, origin ));
+
+	if( !COF_Readable( game, sizeof( cl_entity_t ), false ))
+		return;
+
+	memcpy( &copy, game, sizeof( copy ));
+	copy.model = dm;
+
+	// the pose (the game does the same: the entity of the left weapon is put at the view origin, turned by the view angles)
+	VectorCopy( origin, copy.origin );
+	VectorCopy( origin, copy.curstate.origin );
+	VectorCopy( origin, copy.prevstate.origin );
+	copy.angles[0] = copy.curstate.angles[0] = copy.prevstate.angles[0] = -pitch_yaw_roll[0];
+	copy.angles[1] = copy.curstate.angles[1] = copy.prevstate.angles[1] = pitch_yaw_roll[1];
+	copy.angles[2] = copy.curstate.angles[2] = copy.prevstate.angles[2] = pitch_yaw_roll[2];
+
+	// the animation: an attack plays as the game has it, everything else is the idle of the left hand (held on its first frame)
+	COF_SelfAnim( &copy );
+
+	// the game mirrors the left weapon only while the weapon of the player has the id 15 (see sub_1008C7E0 in client.dll)
+	if( forced >= 0.0f )
+		mirror = forced > 0.5f;
+	else if( cof.curweapon && COF_Readable( cof.curweapon, sizeof( int * ), false ))
+	{
+		const byte *w = (const byte *)*cof.curweapon;
+
+		mirror = w && COF_Readable( w + 156, 4, false ) && *(const int *)( w + 156 ) == 15;
+	}
+
+	R_VRDrawDualCap( &copy, mirror );
+#endif
+}
+
 qboolean VR_CofDrawDualSelf( const float *origin, const float *pitch_yaw_roll, const char *modelname )
 {
 	qboolean drawn = false;
