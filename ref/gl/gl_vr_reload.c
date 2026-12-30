@@ -226,7 +226,7 @@ static CVAR_DEFINE_AUTO( vr_rl_recoil, "1", FCVAR_ARCHIVE, "shotgun and rifle re
 static CVAR_DEFINE_AUTO( vr_rl_rail, "1", FCVAR_ARCHIVE, "magazines and rounds slide into the gun with your hand. 0 = they go in at once when they are close" );
 static CVAR_DEFINE_AUTO( vr_rl_rail_width, "4.5", FCVAR_ARCHIVE, "how exactly you have to aim a magazine at its well" );
 static CVAR_DEFINE_AUTO( vr_rl_mag_lift, "3", FCVAR_ARCHIVE, "how far above your left hand the magazine in it is" );
-static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down" );
+static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 1.5)" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_lock, "1", FCVAR_ARCHIVE, "MP5: a magazine goes in only with the charging handle locked back" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_notch, "1.8", FCVAR_ARCHIVE, "MP5: how far up you move the pulled handle to catch it in the notch" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_rot, "30", FCVAR_ARCHIVE, "MP5: how far the locked handle is turned up (degrees)" );
@@ -281,7 +281,7 @@ static CVAR_DEFINE_AUTO( vr_rl_grip_debug, "0", 0, "1 = show all the grab zones 
 static vec3_t rl_grip_center;
 static qboolean rl_grip_valid, rl_grip_inside;
 CVAR_DEFINE_AUTO( vr_rl_grip_radius, "12", FCVAR_ARCHIVE, "how close your left hand has to be to the gun for the left grip to hold it with two hands" );
-static CVAR_DEFINE_AUTO( vr_rl_travel_scale, "1", FCVAR_ARCHIVE, "multiplies how far slides and bolts travel (1 = table value)" );
+static CVAR_DEFINE_AUTO( vr_rl_travel_scale, "1", 0, "how far the slide / bolt of THIS weapon goes back: 1 = the model's own, 1.5 = half as far again (saved per weapon with vr_rl_save)" );
 static CVAR_DEFINE_AUTO( vr_rl_always_rack, "0", FCVAR_ARCHIVE, "1 = the bolt always has to be worked after a reload, not only when the gun was empty" );
 static CVAR_DEFINE_AUTO( vr_rl_mute, "reload+clip+slide+bolt+rack+cock+charge+chamber+eject+insert+magin+magout", FCVAR_ARCHIVE, "sounds of the player's weapon whose file name contains one of these parts are muted while you reload by hand" );
 static CVAR_DEFINE_AUTO( vr_rl_mute_on, "0", 0, "(internal) the game's reload sounds are muted right now" );
@@ -494,7 +494,7 @@ enum { RLP_MAG = 0, RLP_BOLT, RLP_GATE, RLP_PORT, RLP_CHAMBER, RLP_COUNT };
 	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_x, "0", 0, what ": moved forward from where it was found (saved per weapon with vr_rl_save)" ); \
 	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_y, "0", 0, what ": moved left (negative = right)" ); \
 	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_z, "0", 0, what ": moved up" ); \
-	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_r, "0", 0, what ": size of the zone (0 = the usual radius)" )
+	static CVAR_DEFINE_AUTO( vr_rl_pos_##z##_r, "0", 0, what ": size of the zone (0 = the usual radius, above 0 = this size, below 0 = that much smaller than usual)" )
 
 RL_PLACE_CVARS( mag, "magazine well" );
 RL_PLACE_CVARS( bolt, "slide / bolt / charging handle" );
@@ -557,67 +557,6 @@ static void RL_HandLookDefaults( const char *model )
 	}
 }
 
-// vr_rl_turn <x|y|z> <degrees>: turn the round in your hand around the hand's own forward / left / up axis. It can be turned any
-// way like this, which the three angles one by one can not (at 90 degrees of pitch yaw and roll become the same thing)
-static void RL_Turn_f( void )
-{
-	const char *axis = gEngfuncs.Cmd_Argc() > 1 ? gEngfuncs.Cmd_Argv( 1 ) : "";
-	float deg = gEngfuncs.Cmd_Argc() > 2 ? Q_atof( gEngfuncs.Cmd_Argv( 2 )) : 0.0f;
-	float p = DEG2RAD( vr_rl_shell_pitch.value ), y = DEG2RAD( vr_rl_shell_yaw.value ), r = DEG2RAD( vr_rl_shell_roll.value );
-	float m[3][3], t[3][3], n[3][3], a = DEG2RAD( deg ), c = cos( a ), s = sin( a ), pitch, yaw, roll;
-	int k = ( axis[0] == 'x' ) ? 0 : (( axis[0] == 'y' ) ? 1 : (( axis[0] == 'z' ) ? 2 : -1 ));
-	int u, v, i, j;
-
-	if( k < 0 || !deg )
-	{
-		gEngfuncs.Con_Printf( "usage: vr_rl_turn <x|y|z> <degrees>   x = around the hand's forward, y = its left, z = its up. Negative turns back.\n" );
-		return;
-	}
-
-	// yaw * pitch * roll
-	m[0][0] = cos( y ) * cos( p );
-	m[0][1] = cos( y ) * sin( p ) * sin( r ) - sin( y ) * cos( r );
-	m[0][2] = cos( y ) * sin( p ) * cos( r ) + sin( y ) * sin( r );
-	m[1][0] = sin( y ) * cos( p );
-	m[1][1] = sin( y ) * sin( p ) * sin( r ) + cos( y ) * cos( r );
-	m[1][2] = sin( y ) * sin( p ) * cos( r ) - cos( y ) * sin( r );
-	m[2][0] = -sin( p );
-	m[2][1] = cos( p ) * sin( r );
-	m[2][2] = cos( p ) * cos( r );
-
-	for( i = 0; i < 3; i++ )
-		for( j = 0; j < 3; j++ )
-			t[i][j] = ( i == j ) ? 1.0f : 0.0f;
-
-	u = ( k + 1 ) % 3;
-	v = ( k + 2 ) % 3;
-	t[u][u] = c;
-	t[u][v] = -s;
-	t[v][u] = s;
-	t[v][v] = c;
-
-	for( i = 0; i < 3; i++ )
-		for( j = 0; j < 3; j++ )
-			n[i][j] = t[i][0] * m[0][j] + t[i][1] * m[1][j] + t[i][2] * m[2][j];
-
-	// and back to the three angles
-	pitch = asin( bound( -1.0f, -n[2][0], 1.0f ));
-
-	if( fabs( n[2][0] ) < 0.9999f )
-	{
-		yaw = atan2( n[1][0], n[0][0] );
-		roll = atan2( n[2][1], n[2][2] );
-	}
-	else
-	{
-		roll = 0.0f;
-		yaw = atan2( -n[0][1], n[1][1] );
-	}
-
-	gEngfuncs.Cvar_SetValue( "vr_rl_shell_pitch", RAD2DEG( pitch ));
-	gEngfuncs.Cvar_SetValue( "vr_rl_shell_yaw", RAD2DEG( yaw ));
-	gEngfuncs.Cvar_SetValue( "vr_rl_shell_roll", RAD2DEG( roll ));
-}
 
 // zone offsets and held-round poses that come with the game
 static const struct
@@ -662,6 +601,9 @@ static void RL_PlaceDefaults( const char *model )
 
 	RL_HandLookDefaults( model );
 
+	// how far this gun's slide / bolt goes back. the MP5's handle needs a longer pull than its model shows
+	gEngfuncs.Cvar_SetValue( "vr_rl_travel_scale", !Q_stricmp( model, "v_mp5" ) ? 1.35f : 1.0f );
+
 	for( int i = 0; i < (int)( sizeof( rl_default_cvars ) / sizeof( rl_default_cvars[0] )); i++ )
 	{
 		if( !Q_stricmp( rl_default_cvars[i].model, model ))
@@ -683,7 +625,11 @@ static float RL_Radius( int zone, float usual )
 {
 	float r = rl_place_vars[zone][3]->value;
 
-	return r > 0.0f ? r : usual;
+	// above 0: that size. below 0: that much smaller than usual
+	if( r > 0.0f )
+		return r;
+
+	return r < 0.0f ? Q_max( 0.5f, usual + r ) : usual;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1214,6 +1160,8 @@ static void RL_Save_f( void )
 			len += Q_snprintf( text + len, sizeof( text ) - len, "%s %g\n", rl_place_vars[slot][k]->name, rl_place_vars[slot][k]->value );
 	}
 
+	len += Q_snprintf( text + len, sizeof( text ) - len, "vr_rl_travel_scale %g\n", vr_rl_travel_scale.value );
+
 	if( RL_HandLoaded( ))
 	{
 		convar_t *const shell[] = { &vr_rl_shell_x, &vr_rl_shell_y, &vr_rl_shell_z, &vr_rl_shell_pitch, &vr_rl_shell_yaw, &vr_rl_shell_roll };
@@ -1233,6 +1181,34 @@ static void RL_Save_f( void )
 	if( gEngfuncs.fsapi->WriteFile( file, text, len ))
 		gEngfuncs.Con_Printf( "VR reload: saved hand positions for %s to %s\n", rl.base, file );
 	else gEngfuncs.Con_Printf( S_ERROR "VR reload: can't write %s\n", file );
+}
+
+// The hand drawn from the weapon's model takes its cut from vr_rl_hand_cut*, so vr_rl_cut* did nothing for it while adjusting.
+// Now both names work: whichever you change is copied to the other
+static void RL_SyncHandCut( int slot, qboolean fresh )
+{
+	static convar_t *const tune[3] = { &vr_rl_cut, &vr_rl_cut_pitch, &vr_rl_cut_yaw };
+	static convar_t *const hand[3] = { &vr_rl_hand_cut, &vr_rl_hand_cut_pitch, &vr_rl_hand_cut_yaw };
+	static float last[3];
+
+	if( !rl.def || !(( slot == 0 && rl.def->reload ) || ( slot == 1 && rl.def->bolt_seq >= 0 )))
+		return;
+
+	for( int i = 0; i < 3; i++ )
+	{
+		float v = hand[i]->value;
+
+		if( !fresh && tune[i]->value != last[i] )
+			v = tune[i]->value;
+
+		if( v != hand[i]->value )
+			gEngfuncs.Cvar_SetValue( hand[i]->name, v );
+
+		if( v != tune[i]->value )
+			gEngfuncs.Cvar_SetValue( tune[i]->name, v );
+
+		last[i] = v;
+	}
 }
 
 static void RL_UpdateTuning( void )
@@ -1262,12 +1238,21 @@ static void RL_UpdateTuning( void )
 		gEngfuncs.Cvar_SetValue( "vr_rl_cut", o[7] );
 		gEngfuncs.Cvar_SetValue( "vr_rl_cut_pitch", o[8] );
 		gEngfuncs.Cvar_SetValue( "vr_rl_cut_yaw", o[9] );
+		RL_SyncHandCut( t, true );
 		return;
 	}
 
 	o[0] = vr_rl_x.value; o[1] = vr_rl_y.value; o[2] = vr_rl_z.value;
 	o[3] = vr_rl_pitch.value; o[4] = vr_rl_yaw.value; o[5] = vr_rl_roll.value;
-	o[6] = bound( 0.1f, vr_rl_scale.value, 5.0f ); o[7] = vr_rl_cut.value; o[8] = vr_rl_cut_pitch.value; o[9] = vr_rl_cut_yaw.value;
+	o[6] = bound( 0.1f, vr_rl_scale.value, 5.0f );
+
+	// (where vr_rl_cut stands for vr_rl_hand_cut, the slot's own cut is left alone)
+	if( rl.def && (( t == 0 && rl.def->reload ) || ( t == 1 && rl.def->bolt_seq >= 0 )))
+		RL_SyncHandCut( t, false );
+	else
+	{
+		o[7] = vr_rl_cut.value; o[8] = vr_rl_cut_pitch.value; o[9] = vr_rl_cut_yaw.value;
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1772,7 +1757,7 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 
 	{
 		vec3_t G[3], M[3], pivot, rel, org;
-		float shift = ( rl.bolt_off - RL_Travel() ) * rl.gun_scale;
+		float shift = ( rl.bolt_off - rl.def->travel ) * rl.gun_scale;
 		float ra, rb, rc;
 
 		VectorCopy( rl.gun_fwd, G[0] ); VectorCopy( rl.gun_left, G[1] ); VectorCopy( rl.gun_up, G[2] );
@@ -2352,7 +2337,11 @@ static void RL_TakeMagOut( vr_item_t *it )
 
 static void RL_PutMagIn( int rounds )
 {
-	qboolean ch = RL_Chambered();
+	// (taking the magazine out leaves at most the chambered round: if something is in the gun now, that is it)
+	qboolean ch = RL_TrueClip() > 0;
+
+	if( vr_rl_debug.value )
+		gEngfuncs.Con_Printf( "VR reload: magazine in: %d in the chamber + %d from the magazine\n", ch ? RL_TrueClip() : 0, rounds );
 
 	ws->mag_out = false;
 
@@ -2360,6 +2349,7 @@ static void RL_PutMagIn( int rounds )
 	{
 		// a round was in the chamber all along: ready at once, one more than the magazine holds
 		RL_ClipAdd( rounds );
+		ws->empty_chamber = false;
 		RL_Ready();
 	}
 	else
@@ -2556,18 +2546,29 @@ static void RL_HeldPos( vec3_t org, vec3_t axes[3] )
 	else
 	{
 		vec3_t a;
-		float p = DEG2RAD( vr_rl_shell_pitch.value ), y = DEG2RAD( vr_rl_shell_yaw.value );
+		float p = DEG2RAD( vr_rl_shell_pitch.value ), y = DEG2RAD( vr_rl_shell_yaw.value ), r = DEG2RAD( vr_rl_shell_roll.value );
+		float cp = cos( p ), sp = sin( p ), cy = cos( y ), sy = sin( y ), cr = cos( r ), sr = sin( r );
+
+		// the three axes of the round in the hand's frame (yaw, then pitch, then roll): always square to each other, so the
+		// round never stretches or flattens, whatever the numbers
+		const float m[3][3] =
+		{
+			{ cy * cp, sy * cp, -sp },
+			{ cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr },
+			{ cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr },
+		};
 
 		VectorMA( rl.lhand, vr_rl_shell_x.value, rl.lb[0], org );
 		VectorMA( org, vr_rl_shell_y.value, rl.lb[1], org );
 		VectorMA( org, vr_rl_shell_z.value, rl.lb[2], org );
 
-		VectorScale( rl.lb[0], cos( p ) * cos( y ), a );
-		VectorMA( a, cos( p ) * sin( y ), rl.lb[1], a );
-		VectorMA( a, -sin( p ), rl.lb[2], a );
-		VectorCopy( a, axes[0] );
-		VectorCopy( rl.lb[1], axes[1] );
-		CrossProduct( axes[0], axes[1], axes[2] );
+		for( i = 0; i < 3; i++ )
+		{
+			VectorScale( rl.lb[0], m[i][0], a );
+			VectorMA( a, m[i][1], rl.lb[1], a );
+			VectorMA( a, m[i][2], rl.lb[2], a );
+			VectorCopy( a, axes[i] );
+		}
 	}
 }
 
@@ -2777,7 +2778,10 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	// ---- B: the magazine out, or a locked slide home once a magazine is in ----
 	if( pressed & ( 1 << RLB_B ))
 	{
-		if( rl.def->eject_finishes && ws->slide_back && !ws->mag_out && clip > 0 )
+		qboolean pistol = !Q_stricmp( rl.def->model, "v_glock" ) || !Q_stricmp( rl.def->model, "v_vp70" ) || !Q_stricmp( rl.def->model, "v_p345" );
+
+		// a locked slide with rounds in the gun can only mean that a new magazine has just gone in
+		if( pistol && ws->slide_back && !ws->mag_out && clip > 0 && rl.state == RL_READY )
 		{
 			RL_BoltHome();
 		}
@@ -2802,7 +2806,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 
 			VectorSubtract( rl.lvel, rl.gvel, v );
 
-			if( DotProduct( v, rl.gun_up ) < -vr_rl_slap_speed.value )
+			if( DotProduct( v, rl.gun_up ) < -1.5f * vr_rl_slap_speed.value )
 			{
 				RL_BoltHome();
 				break;
@@ -2897,6 +2901,27 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 
 		rl.bolt_grab_off = bound( 0.0f, rl.bolt_start + back, travel );
 
+		// the MP5's handle in its notch: it stays there, in your hand or not, until you move it down out of the notch
+		if( RL_IsMP5() && ws->slide_back )
+		{
+			rl.bolt_grab_off = travel;
+
+			if( up < -0.7f * vr_rl_mp5_notch.value )
+			{
+				ws->slide_back = false;
+				rl.bolt_was_locked = false;
+				rl.bolt_back_seen = true;
+				rl.bolt_start = travel;		// the pull goes on from here
+				rl.grab_local[0] = local[0];
+				rl.grab_local[1] = local[1];
+				RL_Haptic( RLH_BOTH, 1000.0f );
+			}
+			else if( !trigger || rl.twohand )
+				RL_SetState( RL_READY );	// let go: it stays locked
+
+			break;
+		}
+
 		// pulled all the way back and forward again, as often as you like: every stroke counts
 		if( !rl.bolt_back_seen && rl.bolt_grab_off >= travel * 0.85f )
 		{
@@ -2912,12 +2937,13 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 		}
 
 		// the MP5: all the way back, then up, and the handle catches in its notch
-		if( RL_IsMP5() && rl.bolt_back_seen && !rl.bolt_was_locked && rl.bolt_grab_off >= travel * 0.85f && up > vr_rl_mp5_notch.value )
+		if( RL_IsMP5() && rl.bolt_back_seen && rl.bolt_grab_off >= travel * 0.85f && up > vr_rl_mp5_notch.value )
 		{
 			ws->slide_back = true;
 			RL_Sound( RLE_BOLTBACK );
 			RL_Haptic( RLH_BOTH, 1400.0f );
-			RL_SetState( RL_READY );
+			rl.grab_local[1] = local[1];	// moving down is measured from here
+			rl.bolt_grab_off = travel;
 			break;
 		}
 
@@ -2985,7 +3011,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 			rl_held.railed = false;
 		else if( vr_rl_rail.value )
 		{
-			float s = RL_Rail( obj, well, axis, depth, rl_place_vars[RLP_MAG][3]->value > 0.0f ? rl_place_vars[RLP_MAG][3]->value * 0.5f : vr_rl_rail_width.value, (const vec3_t *)axes );
+			float s = RL_Rail( obj, well, axis, depth, RL_Radius( RLP_MAG, vr_rl_mag_radius.value ) / Q_max( 1.0f, vr_rl_mag_radius.value ) * vr_rl_rail_width.value, (const vec3_t *)axes );
 
 			if( RL_RailDone( s, buttons ))
 			{
@@ -3013,7 +3039,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 			rl.bolt_off = to;
 	}
 
-	rl.bolt_rot = ( ws->slide_back && RL_IsMP5( )) ? vr_rl_mp5_rot.value : 0.0f;
+	rl.bolt_rot = ( ws->slide_back && RL_IsMP5( )) ? -vr_rl_mp5_rot.value : 0.0f;
 	rl.bolt_lift = ( ws->slide_back && RL_IsMP5( )) ? 0.25f : 0.0f;
 
 	// ---- what the game must not see ----
@@ -4258,7 +4284,6 @@ void VR_ReloadInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_hip_height );
 	RL_PlaceRegister();
 	RL_HandLookRegister();
-	gEngfuncs.Cmd_AddCommand( "vr_rl_turn", RL_Turn_f, "vr_rl_turn <x|y|z> <degrees>: turn the round held in your left hand" );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_eject_fx );
 	gEngfuncs.Cvar_RegisterVariable( &vr_rl_rifle_model );
 	VR_ItemsInit();

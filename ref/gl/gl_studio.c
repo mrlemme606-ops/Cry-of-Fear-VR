@@ -3362,6 +3362,99 @@ static qboolean R_VRArmMesh( const short *ptricmds )
 	return true;
 }
 
+// The left weapon of a dual wield is drawn by the game itself. To cut its arm and never its weapon, the game draws it twice: once
+// with the meshes of the arm taken out (the whole weapon, no clip plane) and once with the meshes of the weapon taken out (the arm,
+// with the clip plane). A mesh is taken out by ending its triangle list at once, and put back afterwards.
+// hide_arm: true = take out the arm, false = take out the weapon. Returns how many arm meshes the model has (0 = nothing was done)
+#define R_VR_MAXSPLIT	128
+static struct { short *cmds; short was; } r_vr_split[R_VR_MAXSPLIT];
+static int r_vr_nsplit;
+
+void R_VRDualRestore( void )
+{
+	while( r_vr_nsplit > 0 )
+	{
+		r_vr_nsplit--;
+		*r_vr_split[r_vr_nsplit].cmds = r_vr_split[r_vr_nsplit].was;
+	}
+}
+
+int R_VRDualSplit( const char *model, qboolean hide_arm )
+{
+	model_t *mod = gEngfuncs.Mod_ForName( model, false, true );
+	studiohdr_t *hdr;
+	int narm = 0, ngun = 0;
+
+	R_VRDualRestore();
+
+	if( !mod || mod->type != mod_studio )
+		return 0;
+
+	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
+
+	if( !hdr )
+		return 0;
+
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)hdr + hdr->boneindex);
+
+	for( int b = 0; b < hdr->numbodyparts; b++ )
+	{
+		const mstudiobodyparts_t *bp = (const mstudiobodyparts_t *)((byte *)hdr + hdr->bodypartindex) + b;
+
+		for( int m = 0; m < bp->nummodels; m++ )
+		{
+			const mstudiomodel_t *sm = (const mstudiomodel_t *)((byte *)hdr + bp->modelindex) + m;
+			const mstudiomesh_t *mesh = (const mstudiomesh_t *)((byte *)hdr + sm->meshindex);
+			const byte *vertbone = (const byte *)hdr + sm->vertinfoindex;
+
+			for( int k = 0; k < sm->nummesh; k++, mesh++ )
+			{
+				short *cmds = (short *)((byte *)hdr + mesh->triindex);
+				const short *p = cmds;
+				qboolean arm = true;
+				int i;
+
+				if( !*cmds )	// already taken out (the sleeve)
+					continue;
+
+				while( arm && ( i = *( p++ )))
+				{
+					for( i = abs( i ); i > 0; i--, p += 4 )
+					{
+						const char *name = bones[vertbone[p[0]]].name;
+
+						if( Q_strnicmp( name, "l_", 2 ) && Q_strnicmp( name, "r_", 2 ))
+						{
+							arm = false;
+							break;
+						}
+					}
+				}
+
+				if( arm ) narm++;
+				else ngun++;
+
+				if( arm == hide_arm && r_vr_nsplit < R_VR_MAXSPLIT )
+				{
+					r_vr_split[r_vr_nsplit].cmds = cmds;
+					r_vr_split[r_vr_nsplit].was = *cmds;
+					r_vr_nsplit++;
+					*cmds = 0;
+				}
+			}
+		}
+	}
+
+	// nothing to tell apart: leave the model as it is
+	if( !narm || !ngun )
+	{
+		R_VRDualRestore();
+		return 0;
+	}
+
+	return narm;
+}
+
 // the arm of the right hand's weapon: which arm holds it, and the cut of each
 static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 {
@@ -3737,8 +3830,20 @@ static void R_StudioDrawPoints( void )
 			if( dualdraw )
 			{
 				vec3_t c, n;
+				int wr = wristbone[1] >= 0 && !bonehide[wristbone[1]] ? wristbone[1] : wristbone[0];
 
-				if( R_VRControllerPlane( c, n ))
+				// across the forearm, behind the wrist of the model: it stays on the hand through the shot animation
+				if( VR_DualCutFollowWanted() && wr >= 0 && !bonehide[wr] && vrbones[wr].parent >= 0 && vrbones[wr].parent < nb )
+				{
+					vec3_t w, elbow;
+
+					R_VRBoneOrigin( wr, w );
+					R_VRBoneOrigin( vrbones[wr].parent, elbow );
+					VR_DualForearmPlane( w, elbow, c, n );
+					R_VRSetCut( &armcut[0], c, n );
+					armcut[1] = armcut[0];
+				}
+				else if( R_VRControllerPlane( c, n ))
 				{
 					R_VRSetCut( &armcut[0], c, n );
 					armcut[1] = armcut[0];

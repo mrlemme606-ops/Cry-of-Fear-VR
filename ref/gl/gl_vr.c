@@ -2004,6 +2004,13 @@ void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n
 	VR_ForearmPlane( wrist, elbow, vr_grip_arm_cut.value, vr_grip_arm_cut_pitch.value, vr_grip_arm_cut_yaw.value, c, n );
 }
 
+// the left weapon of a dual wield: the same kind of cut, on the wrist of its own model. vr_dual_cut 5 (its default) is one unit
+// behind the wrist; more = more arm, less = less
+void VR_DualForearmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n )
+{
+	VR_ForearmPlane( wrist, elbow, bound( 0.0f, vr_dual_cut.value - 4.0f, 4.0f ), vr_dual_cut_pitch.value, vr_dual_cut_yaw.value, c, n );
+}
+
 // The plane behind which the arm of the left weapon of a dual wield is cut off (vr_dual_cut, vr_dual_cut_pitch, vr_dual_cut_yaw), in the
 // space the model's vertices are in while they are worked on (the weapon is drawn scaled around its hand, so the point is mapped back).
 // The arm is cut vertex by vertex with it (gl_studio.c), so it does not depend on which meshes or clip planes the draw goes through
@@ -3113,6 +3120,20 @@ static void VR_DrawDualFlash( void )
 	Matrix4x4_ToArrayFloatGL( RI.worldviewMatrix, view );
 
 	pglPushAttrib( GL_ALL_ATTRIB_BITS );
+
+	// the game's renderer leaves its shader programs and textures on: with them the flash was drawn invisibly
+	pglDisable( 0x8620 );	// GL_VERTEX_PROGRAM_ARB
+	pglDisable( 0x8804 );	// GL_FRAGMENT_PROGRAM_ARB
+
+	if( pglUseProgramObjectARB )
+		pglUseProgramObjectARB( 0 );
+
+	GL_CleanupAllTextureUnits();
+	pglDisable( GL_CLIP_PLANE0 );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_FOG );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
 	pglMatrixMode( GL_PROJECTION );
 	pglPushMatrix();
 	pglLoadMatrixf( proj );
@@ -3547,11 +3568,34 @@ void VR_DrawDualWeapon( void )
 		drew_self = wrote;
 	}
 
+	qboolean native = true;	// the meshes were drawn by the game's own code, not by gl_studio.c
+
 	if( !drew_self )
 	{
-		VR_DualOuterClip( true );
-		wrote = VR_CofDrawDual( origin, vang );
-		VR_DualOuterClip( false );
+		if( R_VRDualSplit( model, true ))
+		{
+			// the weapon, whole: no clip plane anywhere near it
+			wrote = VR_CofDrawDual( origin, vang );
+			R_VRDualRestore();
+
+			// the arm alone, cut
+			R_VRDualSplit( model, false );
+			R_StudioDualPoints();
+			VR_DualOuterClip( true );
+			VR_CofDrawDual( origin, vang );
+			VR_DualOuterClip( false );
+			native = R_StudioDualPoints() == 0;
+			R_VRDualRestore();
+		}
+		else
+		{
+			// arm and weapon can not be told apart in this model: it is drawn once, uncut rather than with a cut weapon
+			wrote = VR_CofDrawDual( origin, vang );
+			native = false;
+
+			if( vr_dual_debug.value )
+				gEngfuncs.Con_Printf( "VR dual: %s has no separate arm and weapon meshes, so it is drawn uncut\n", model );
+		}
 	}
 
 	// a shot: the left gun has a round less (the game's own draw of it does not tell us its animation)
@@ -3563,6 +3607,20 @@ void VR_DrawDualWeapon( void )
 			vr_dual_flash_until = ( gp_cl ? gp_cl->time : 0.0 ) + 0.07;
 
 		had = has;
+
+		// and the trigger itself: a left trigger pull on a gun that is not empty
+		static qboolean held;
+		qboolean down = ((int)gEngfuncs.pfnGetCvarFloat( "vr_in_buttons" ) & ( 1 << 1 )) != 0;
+
+		if( down && !held && has != 0 && !gEngfuncs.pfnGetCvarFloat( "vr_in_dual_lmelee" ))
+		{
+			vr_dual_flash_until = ( gp_cl ? gp_cl->time : 0.0 ) + 0.07;
+
+			if( vr_dual_debug.value )
+				gEngfuncs.Con_Printf( "VR dual: left muzzle flash (rounds %d)\n", has );
+		}
+
+		held = down;
 	}
 
 	R_StudioSetDualPose( false, model, origin, vang );
@@ -3580,7 +3638,8 @@ void VR_DrawDualWeapon( void )
 	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
 
 	// the game drew the left weapon itself and cut its arm with the plane: close the hole
-	if( !drew_self && wrote && ( vr_dual_plane.value != 0.0f || vr_dual_clip_all.value != 0.0f ))
+	// (drawn through gl_studio.c, the arm got its cap there; a second one here floated beside the hand as a disc of skin)
+	if( !drew_self && native && wrote && ( vr_dual_plane.value != 0.0f || vr_dual_clip_all.value != 0.0f ))
 	{
 		VR_SetDualPass( true );
 		VR_CofDualCap( origin, vang, model );

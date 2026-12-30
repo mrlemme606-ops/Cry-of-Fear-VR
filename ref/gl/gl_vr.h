@@ -77,6 +77,9 @@ qboolean VR_ArmPlane( vec3_t c, vec3_t n );	// the cut of the arm being drawn, b
 void VR_ArmClipApply( const float *plane );
 void VR_DualOuterClip( qboolean on );
 void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n );
+void VR_DualForearmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n );
+int R_VRDualSplit( const char *model, qboolean hide_arm );	// gl_studio.c
+void R_VRDualRestore( void );
 qboolean VR_DualScaleInfo( vec3_t origin, float *scale );
 float VR_DualMirrorForced( void );	// -1 = like the game, 0 = never, 1 = always
 qboolean VR_DualDebugWanted( void );
