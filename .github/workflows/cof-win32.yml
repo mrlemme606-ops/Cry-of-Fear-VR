@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    runs-on: windows-2022
+    runs-on: windows-latest
     env:
       SDL_VERSION: 2.32.10
       FFMPEG_VERSION: '9.0'
