@@ -3691,7 +3691,14 @@ static void R_Mat34Inv( float out[3][4], const float m[3][4] );
 
 // Dual wield, left hand: how far its wrist has moved from where it rests (a shot's kick), seen from the controller. The weapon
 // is drawn by the game, so this comes from our own working out of the same pose (the cap pass)
-static struct { matrix3x4 rest, delta; qboolean have_rest, on; const void *model; double time; } r_vr_dualweld;
+// (worked out after an eye is drawn, used from the next frame on: never different between the two eyes)
+static struct
+{
+	matrix3x4 rest, next, delta;
+	qboolean have_rest, next_on, on;
+	const void *model;
+	double time, used;
+} r_vr_dualweld;
 
 static void R_VRDualWeldUpdate( void )
 {
@@ -3728,13 +3735,13 @@ static void R_VRDualWeldUpdate( void )
 		{
 			Matrix3x4_Copy( r_vr_dualweld.rest, now );
 			r_vr_dualweld.have_rest = true;
-			r_vr_dualweld.on = false;
+			r_vr_dualweld.next_on = false;
 		}
 		else if( r_vr_dualweld.have_rest )
 		{
 			R_Mat34Inv( inv, (const float (*)[4])r_vr_dualweld.rest );
-			R_Mat34Mul( r_vr_dualweld.delta, (const float (*)[4])now, (const float (*)[4])inv );
-			r_vr_dualweld.on = true;
+			R_Mat34Mul( r_vr_dualweld.next, (const float (*)[4])now, (const float (*)[4])inv );
+			r_vr_dualweld.next_on = true;
 		}
 
 		r_vr_dualweld.time = gp_cl->time;
@@ -3746,6 +3753,14 @@ static void R_VRDualWeldUpdate( void )
 void R_VRDualWeld( vec3_t c, vec3_t n )
 {
 	vec3_t pos, f, l, u, d, lc, ln, mc, mn, outc, outn;
+
+	// a new frame: take over what the last one worked out
+	if( r_vr_dualweld.used != gp_cl->time )
+	{
+		r_vr_dualweld.used = gp_cl->time;
+		r_vr_dualweld.on = r_vr_dualweld.next_on;
+		Matrix3x4_Copy( r_vr_dualweld.delta, r_vr_dualweld.next );
+	}
 
 	if( !r_vr_dualweld.on || fabs( gp_cl->time - r_vr_dualweld.time ) > 0.2 || !VR_GetHandBasis( 0, pos, f, l, u ))
 		return;
@@ -3833,13 +3848,20 @@ static void R_VRDualCapHold( void )
 {
 	static struct { const void *key; int n; struct vr_capseg_s seg[VR_CAP_MAX]; } held[8];
 	static int next;
-	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
-	int wr, k = -1;
+	vec3_t pos, f, l, u;
+	matrix3x4 hand, inv, move;
+	int k = -1;
 
-	for( wr = 0; wr < m_pStudioHeader->numbones && !VR_CutBoneMatch( 0, bones[wr].name ); wr++ );
-
-	if( wr >= m_pStudioHeader->numbones )
+	if( !VR_GetHandBasis( 0, pos, f, l, u ))
 		return;
+
+	for( int i = 0; i < 3; i++ )
+	{
+		hand[i][0] = f[i];
+		hand[i][1] = l[i];
+		hand[i][2] = u[i];
+		hand[i][3] = pos[i];
+	}
 
 	for( int i = 0; i < 8; i++ )
 	{
@@ -3847,10 +3869,8 @@ static void R_VRDualCapHold( void )
 			k = i;
 	}
 
-	if( k < 0 || R_StudioSeqIsIdle( ))
+	if( k < 0 || ( R_StudioSeqIsIdle( ) && !r_vr_dualweld.on && !r_vr_dualweld.next_on ))
 	{
-		matrix3x4 inv;
-
 		// nothing to keep from this part of the model
 		if( !vr_ncaps )
 			return;
@@ -3860,7 +3880,7 @@ static void R_VRDualCapHold( void )
 
 		held[k].key = m_pSubModel;
 		held[k].n = vr_ncaps;
-		R_Mat34Inv( inv, (const float (*)[4])g_studio.bonestransform[wr] );
+		R_Mat34Inv( inv, (const float (*)[4])hand );
 
 		for( int i = 0; i < vr_ncaps; i++ )
 		{
@@ -3872,13 +3892,17 @@ static void R_VRDualCapHold( void )
 		return;
 	}
 
+	if( r_vr_dualweld.on )
+		R_Mat34Mul( move, (const float (*)[4])hand, (const float (*)[4])r_vr_dualweld.delta );
+	else Matrix3x4_Copy( move, hand );
+
 	vr_ncaps = held[k].n;
 
 	for( int i = 0; i < vr_ncaps; i++ )
 	{
 		vr_caps[i] = held[k].seg[i];
-		Matrix3x4_VectorTransform( g_studio.bonestransform[wr], held[k].seg[i].p[0], vr_caps[i].p[0] );
-		Matrix3x4_VectorTransform( g_studio.bonestransform[wr], held[k].seg[i].p[1], vr_caps[i].p[1] );
+		Matrix3x4_VectorTransform( move, held[k].seg[i].p[0], vr_caps[i].p[0] );
+		Matrix3x4_VectorTransform( move, held[k].seg[i].p[1], vr_caps[i].p[1] );
 	}
 }
 
@@ -4269,7 +4293,7 @@ static void R_StudioDrawPoints( void )
 		int stable = 0;	// bit 0 = right arm, bit 1 = left arm
 
 		if( !r_vr_capghost && RI.currententity == tr.viewent && tr.viewent->model && !Q_stristr( tr.viewent->model->name, "v_actions" ))
-			stable = Q_stristr( tr.viewent->model->name, "v_m16" ) ? 2 : 3;
+			stable = 3;
 
 		R_VRCutDistances( armcut, m_pSubModel->numverts, stable );
 	}
@@ -4419,33 +4443,6 @@ static void R_StudioDrawPoints( void )
 		{
 			if( vr_capping && R_VRArmMesh( ptricmds ) && armcut[0].on )
 				R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[0].eq );
-		}
-		else if( vr_armmesh && RI.currententity == tr.viewent && tr.viewent->model && Q_stristr( tr.viewent->model->name, "v_m16" ))
-		{
-			uint savedverts = g_studio.numverts, savedelems = g_studio.numelems;
-
-			for( int p = 0; p < 2; p++ )
-			{
-				for( int v = 0; v < m_pSubModel->numverts; v++ )
-					g_studio.vr_hidden[v] = vr_basehide[v] || vr_vclass[v] != p;
-
-				g_studio.numverts = savedverts;
-				g_studio.numelems = savedelems;
-
-				if( p == 0 )	// the right arm, on the gun
-				{
-					R_VRApplyCut( &armcut[0] );
-					R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
-
-					if( vr_capping )
-						R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[0].on ? armcut[0].eq : NULL );
-
-					R_VRApplyCut( NULL );
-				}
-				else R_VRClippedMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], vr_capping );
-			}
-
-			memcpy( g_studio.vr_hidden, vr_basehide, m_pSubModel->numverts );
 		}
 		else if( vr_armmesh && !FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
 		{
