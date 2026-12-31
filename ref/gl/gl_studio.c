@@ -3745,7 +3745,7 @@ static void R_VRDualWeldUpdate( void )
 // the left arm's cut plane goes along with that movement
 void R_VRDualWeld( vec3_t c, vec3_t n )
 {
-	vec3_t pos, f, l, u, d, lc, ln, mc, mn, outc, outn, diff;
+	vec3_t pos, f, l, u, d, lc, ln, mc, mn, outc, outn;
 
 	if( !r_vr_dualweld.on || fabs( gp_cl->time - r_vr_dualweld.time ) > 0.2 || !VR_GetHandBasis( 0, pos, f, l, u ))
 		return;
@@ -3762,12 +3762,7 @@ void R_VRDualWeld( vec3_t c, vec3_t n )
 		outn[k] = f[k] * mn[0] + l[k] * mn[1] + u[k] * mn[2];
 	}
 
-	VectorSubtract( outc, c, diff );
 	VectorNormalize( outn );
-
-	// (a different animation altogether: better where it was)
-	if( VectorLength( diff ) > 4.0f || DotProduct( outn, n ) < 0.7f )
-		return;
 
 	VectorCopy( outc, c );
 	VectorCopy( outn, n );
@@ -3829,6 +3824,61 @@ static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 
 		VR_GripArmPlane( w, elbow, c, n );
 		R_VRSetCut( &cut[off], c, n );
+	}
+}
+
+// Dual wield, left hand: the closed end of the arm is made while the gun rests and then only carried along by the wrist, so its
+// shape and texture stay the same through every animation
+static void R_VRDualCapHold( void )
+{
+	static struct { const void *key; int n; struct vr_capseg_s seg[VR_CAP_MAX]; } held[8];
+	static int next;
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	int wr, k = -1;
+
+	for( wr = 0; wr < m_pStudioHeader->numbones && !VR_CutBoneMatch( 0, bones[wr].name ); wr++ );
+
+	if( wr >= m_pStudioHeader->numbones )
+		return;
+
+	for( int i = 0; i < 8; i++ )
+	{
+		if( held[i].key == m_pSubModel )
+			k = i;
+	}
+
+	if( k < 0 || R_StudioSeqIsIdle( ))
+	{
+		matrix3x4 inv;
+
+		// nothing to keep from this part of the model
+		if( !vr_ncaps )
+			return;
+
+		if( k < 0 )
+			k = next++ & 7;
+
+		held[k].key = m_pSubModel;
+		held[k].n = vr_ncaps;
+		R_Mat34Inv( inv, (const float (*)[4])g_studio.bonestransform[wr] );
+
+		for( int i = 0; i < vr_ncaps; i++ )
+		{
+			held[k].seg[i] = vr_caps[i];
+			Matrix3x4_VectorTransform( inv, vr_caps[i].p[0], held[k].seg[i].p[0] );
+			Matrix3x4_VectorTransform( inv, vr_caps[i].p[1], held[k].seg[i].p[1] );
+		}
+
+		return;
+	}
+
+	vr_ncaps = held[k].n;
+
+	for( int i = 0; i < vr_ncaps; i++ )
+	{
+		vr_caps[i] = held[k].seg[i];
+		Matrix3x4_VectorTransform( g_studio.bonestransform[wr], held[k].seg[i].p[0], vr_caps[i].p[0] );
+		Matrix3x4_VectorTransform( g_studio.bonestransform[wr], held[k].seg[i].p[1], vr_caps[i].p[1] );
 	}
 }
 
@@ -4370,6 +4420,33 @@ static void R_StudioDrawPoints( void )
 			if( vr_capping && R_VRArmMesh( ptricmds ) && armcut[0].on )
 				R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[0].eq );
 		}
+		else if( vr_armmesh && RI.currententity == tr.viewent && tr.viewent->model && Q_stristr( tr.viewent->model->name, "v_m16" ))
+		{
+			uint savedverts = g_studio.numverts, savedelems = g_studio.numelems;
+
+			for( int p = 0; p < 2; p++ )
+			{
+				for( int v = 0; v < m_pSubModel->numverts; v++ )
+					g_studio.vr_hidden[v] = vr_basehide[v] || vr_vclass[v] != p;
+
+				g_studio.numverts = savedverts;
+				g_studio.numelems = savedelems;
+
+				if( p == 0 )	// the right arm, on the gun
+				{
+					R_VRApplyCut( &armcut[0] );
+					R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
+
+					if( vr_capping )
+						R_VRCapMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], armcut[0].on ? armcut[0].eq : NULL );
+
+					R_VRApplyCut( NULL );
+				}
+				else R_VRClippedMesh( ptricmds, pstudionorms, s, t, pskinref[pmesh->skinref], vr_capping );
+			}
+
+			memcpy( g_studio.vr_hidden, vr_basehide, m_pSubModel->numverts );
+		}
 		else if( vr_armmesh && !FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
 		{
 			pglDisable( GL_CLIP_PLANE0 );
@@ -4399,6 +4476,9 @@ static void R_StudioDrawPoints( void )
 		tr.blend = oldblend;
 
 	}
+
+	if( vr_capping && r_vr_capghost )
+		R_VRDualCapHold();
 
 	if( vr_capping )
 		R_VRCapDraw();

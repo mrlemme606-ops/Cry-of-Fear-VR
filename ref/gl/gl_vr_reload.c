@@ -199,7 +199,7 @@ static const char *rl_state_names[] = { "ready", "sliding the magazine", "workin
 
 enum { RLZ_NONE = 0, RLZ_MAG, RLZ_BOLT };
 
-static CVAR_DEFINE_AUTO( vr_rl_manual, "0", FCVAR_ARCHIVE, "1 = reload by hand (eject, magazine from your hip, bolt). 0 = the reload button just reloads, like the base game" );
+static CVAR_DEFINE_AUTO( vr_rl_manual, "1", FCVAR_ARCHIVE, "1 = reload by hand (eject, magazine from your hip, bolt). 0 = the reload button just reloads, like the base game" );
 static CVAR_DEFINE_AUTO( vr_rl_instant, "1", FCVAR_ARCHIVE, "1 = the reload takes exactly as long as you take: the game's own reload (and its wait) only starts when you are done, and is ended at once. 0 = the game's reload starts when the magazine comes out, as before" );
 static CVAR_DEFINE_AUTO( vr_rl_debug, "0", 0, "print what the reload system is doing, and how far your left hand is from each grab zone" );
 static CVAR_DEFINE_AUTO( vr_rl_pouch_down, "26", FCVAR_ARCHIVE, "where the magazine pouch is: units below your head" );
@@ -1497,7 +1497,7 @@ static const struct { const char *model, *text; } rl_builtin_cfg[] =
 		"vr_rl_pos_bolt_x 0\n"
 		"vr_rl_pos_bolt_y 0\n"
 		"vr_rl_pos_bolt_z 0\n"
-		"vr_rl_pos_bolt_r -3\n"
+		"vr_rl_pos_bolt_r -5\n"
 		"vr_rl_pos_gate_x 0\n"
 		"vr_rl_pos_gate_y 0\n"
 		"vr_rl_pos_gate_z 0\n"
