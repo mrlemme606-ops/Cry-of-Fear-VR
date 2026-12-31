@@ -80,6 +80,9 @@ void VR_GripArmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n
 void VR_DualForearmPlane( const vec3_t wrist, const vec3_t elbow, vec3_t c, vec3_t n );
 int R_VRDualSplit( const char *model, qboolean hide_arm );	// gl_studio.c
 void R_VRDualRestore( void );
+qboolean VR_ReloadBoreDir( vec3_t out );
+qboolean VR_ReloadBoltInPlace( void );
+qboolean VR_TwoHandAim( vec3_t f );
 qboolean VR_DualScaleInfo( vec3_t origin, float *scale );
 float VR_DualMirrorForced( void );	// -1 = like the game, 0 = never, 1 = always
 qboolean VR_DualDebugWanted( void );

@@ -226,7 +226,7 @@ static CVAR_DEFINE_AUTO( vr_rl_recoil, "1", FCVAR_ARCHIVE, "shotgun and rifle re
 static CVAR_DEFINE_AUTO( vr_rl_rail, "1", FCVAR_ARCHIVE, "magazines and rounds slide into the gun with your hand. 0 = they go in at once when they are close" );
 static CVAR_DEFINE_AUTO( vr_rl_rail_width, "4.5", FCVAR_ARCHIVE, "how exactly you have to aim a magazine at its well" );
 static CVAR_DEFINE_AUTO( vr_rl_mag_lift, "3", FCVAR_ARCHIVE, "how far above your left hand the magazine in it is" );
-static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 1.5)" );
+static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 2.3)" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_lock, "1", FCVAR_ARCHIVE, "MP5: a magazine goes in only with the charging handle locked back" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_notch, "1.8", FCVAR_ARCHIVE, "MP5: how far up you move the pulled handle to catch it in the notch" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_rot, "30", FCVAR_ARCHIVE, "MP5: how far the locked handle is turned up (degrees)" );
@@ -438,6 +438,8 @@ static struct
 	float		rv_ang, rv_vel;		// revolver: how far the cylinder is swung out (degrees), and how fast it moves
 	float		rv_spin, rv_spin_vel;	// and turned on its own axle
 	double		kick_time;	// shotgun / rifle: when the last shot was fired (the replacement recoil)
+	vec3_t		bore;		// where the barrel points, as you aim it
+	float		ins[3];		// pitch, yaw, roll of a round on its way into this gun
 	vec3_t		anchor_pt;	// where the left hand sits on a bolt (also the cut of the arm)
 	qboolean	dumped;		// the bones and animations of the model were printed
 } rl;
@@ -455,6 +457,8 @@ static struct
 } rl_held;
 
 static void RL_GripPoint( vec3_t out );
+static qboolean RL_IsMP5( void );
+static void RL_InsertAxes( const vec3_t gun[3], vec3_t out[3] );
 static void RL_SetHold( qboolean on );
 static void RL_SetNoGame( qboolean on );
 static int RL_Reserve( void );
@@ -993,6 +997,7 @@ static void RL_ForgetWeapon( void )
 	memset( rl.zone_seen, 0, sizeof( rl.zone_seen ));
 	memset( rl.acc_n, 0, sizeof( rl.acc_n ));
 	memset( rl.ofs, 0, sizeof( rl.ofs ));
+	memset( rl.ins, 0, sizeof( rl.ins ));
 	RL_DefaultOfs();
 	rl.sg_init = false;
 	rl.sg_pumping = false;
@@ -1021,6 +1026,15 @@ static void RL_Set_f( void )
 	}
 
 	slot = Q_atoi( gEngfuncs.Cmd_Argv( 1 ));
+
+	if( slot == 3 )	// the turn of a round going in
+	{
+		for( i = 0; i < 3; i++ )
+			rl.ins[i] = Q_atof( gEngfuncs.Cmd_Argv( 5 + i ));
+
+		rl.tune_prev = -2;
+		return;
+	}
 
 	if( slot < 0 || slot >= RL_TUNE_SLOTS )
 		return;
@@ -1100,7 +1114,7 @@ static void RL_Adjust_f( void )
 	else if( !Q_stricmp( what, "insert" ) && RL_HandLoaded( ))
 	{
 		gEngfuncs.Cvar_SetValue( "vr_rl_tune", 3.0f );
-		gEngfuncs.Con_Printf( "Adjusting: a round is shown where it ends up when it is in. Move it with vr_rl_pos_gate_x / y / z, then vr_rl_save.\n" );
+		gEngfuncs.Con_Printf( "Adjusting: a round is shown where it ends up when it is in. Move it with vr_rl_pos_gate_x / y / z, turn it with vr_rl_pitch / yaw / roll, then vr_rl_save.\n" );
 		return;
 	}
 	else if( !Q_stricmp( what, "off" ))
@@ -1163,6 +1177,9 @@ static void RL_Save_f( void )
 	len += Q_snprintf( text + len, sizeof( text ) - len, "vr_rl_travel_scale %g\n", vr_rl_travel_scale.value );
 
 	if( RL_HandLoaded( ))
+		len += Q_snprintf( text + len, sizeof( text ) - len, "vr_rl_set 3 0 0 0 %g %g %g\n", rl.ins[0], rl.ins[1], rl.ins[2] );
+
+	if( RL_HandLoaded( ))
 	{
 		convar_t *const shell[] = { &vr_rl_shell_x, &vr_rl_shell_y, &vr_rl_shell_z, &vr_rl_shell_pitch, &vr_rl_shell_yaw, &vr_rl_shell_roll };
 
@@ -1216,6 +1233,26 @@ static void RL_UpdateTuning( void )
 	int t = (int)vr_rl_tune.value;
 	float *o;
 
+	// "vr_rl_adjust insert": vr_rl_pitch / yaw / roll turn the round as it goes in
+	if( t == 3 )
+	{
+		if( rl.tune_prev != 3 )
+		{
+			rl.tune_prev = 3;
+			gEngfuncs.Cvar_SetValue( "vr_rl_pitch", rl.ins[0] );
+			gEngfuncs.Cvar_SetValue( "vr_rl_yaw", rl.ins[1] );
+			gEngfuncs.Cvar_SetValue( "vr_rl_roll", rl.ins[2] );
+		}
+		else
+		{
+			rl.ins[0] = vr_rl_pitch.value;
+			rl.ins[1] = vr_rl_yaw.value;
+			rl.ins[2] = vr_rl_roll.value;
+		}
+
+		return;
+	}
+
 	if( t < 0 || t >= RL_TUNE_SLOTS )
 	{
 		rl.tune_prev = -1;
@@ -1254,6 +1291,345 @@ static void RL_UpdateTuning( void )
 		o[7] = vr_rl_cut.value; o[8] = vr_rl_cut_pitch.value; o[9] = vr_rl_cut_yaw.value;
 	}
 }
+
+// the settings each weapon starts with (a vr_reload_<weapon>.cfg of your own, from vr_rl_save, replaces them)
+static const struct { const char *model, *text; } rl_builtin_cfg[] =
+{
+	{ "v_famas",
+		"vr_rl_set 0 -8 -6 -1 0 -10 70 1 7 60 0\n"
+		"vr_rl_set 1 1 -1 -2 0 0 60 1 6 0 -20\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x -7\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z -0.5\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1.95\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y -1\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 2\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+	{ "v_g43",
+		"vr_rl_set 0 -5 3 -1 20 -60 0 1 5.4 0 0\n"
+		"vr_rl_set 1 -2 2.5 0 0 0 0 1 6.5 30 -20\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 4\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y 0\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 1\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+	{ "v_glock",
+		"vr_rl_set 0 0 -12 -1 -80 40 150 1 4.45 40 0\n"
+		"vr_rl_set 1 1.5 2 -2 0 0 70 1 7.5 0 -30\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r -2\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1.2\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y 0\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 1\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+	{ "v_m16",
+		"vr_rl_set 0 0 0 4 0 0 90 1 5 0 40\n"
+		"vr_rl_set 1 1 -1 -2.7 0 0 90 1 4 30 0\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1.5\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y 0\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 1\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+	{ "v_mp5",
+		"vr_rl_set 0 4 -3 6 45 0 70 1 6 0 0\n"
+		"vr_rl_set 1 -1 0 -2 0 0 70 1 6 30 0\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r -5\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 2.2\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y 0\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 1\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+	{ "v_p345",
+		"vr_rl_set 0 -2 -10 3 -20 0 140 1 3.45 -20 -40\n"
+		"vr_rl_set 1 2 -2 -0.5 0 40 70 1 8 0 20\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 0.7\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y 0\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 1\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+	{ "v_revolver",
+		"vr_rl_set 0 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_set 1 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1\n"
+		"vr_rl_shell_x 0.6\n"
+		"vr_rl_shell_y -2.1\n"
+		"vr_rl_shell_z -1.8\n"
+		"vr_rl_shell_pitch -120\n"
+		"vr_rl_shell_yaw 40\n"
+		"vr_rl_shell_roll 0\n"
+	},
+	{ "v_rifle",
+		"vr_rl_set 0 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_set 1 1 -1 -2 0 0 120 1 6 0 -10\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x 7\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z -3\n"
+		"vr_rl_pos_gate_r -2\n"
+		"vr_rl_pos_port_x 6\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1.35\n"
+		"vr_rl_shell_x 0.9\n"
+		"vr_rl_shell_y -1.6\n"
+		"vr_rl_shell_z -2\n"
+		"vr_rl_shell_pitch 110\n"
+		"vr_rl_shell_yaw -10\n"
+		"vr_rl_shell_roll 0\n"
+	},
+	{ "v_shotgun",
+		"vr_rl_set 0 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_set 1 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r 0\n"
+		"vr_rl_pos_gate_x -1\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z -1\n"
+		"vr_rl_pos_gate_r -2\n"
+		"vr_rl_pos_port_x -4\n"
+		"vr_rl_pos_port_y 1\n"
+		"vr_rl_pos_port_z -4.5\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1\n"
+		"vr_rl_shell_x 0.5\n"
+		"vr_rl_shell_y -2\n"
+		"vr_rl_shell_z -2\n"
+		"vr_rl_shell_pitch 40\n"
+		"vr_rl_shell_yaw 0\n"
+		"vr_rl_shell_roll 0\n"
+	},
+	{ "v_vp70",
+		"vr_rl_set 0 0 -6 5 0 0 120 1 5.5 -30 0\n"
+		"vr_rl_set 1 2 3 -1.8 0 0 70 1 9 0 0\n"
+		"vr_rl_set 2 0 0 0 0 0 0 1 6 30 0\n"
+		"vr_rl_pos_mag_x 0\n"
+		"vr_rl_pos_mag_y 0\n"
+		"vr_rl_pos_mag_z 0\n"
+		"vr_rl_pos_mag_r 0\n"
+		"vr_rl_pos_bolt_x 0\n"
+		"vr_rl_pos_bolt_y 0\n"
+		"vr_rl_pos_bolt_z 0\n"
+		"vr_rl_pos_bolt_r -3\n"
+		"vr_rl_pos_gate_x 0\n"
+		"vr_rl_pos_gate_y 0\n"
+		"vr_rl_pos_gate_z 0\n"
+		"vr_rl_pos_gate_r 0\n"
+		"vr_rl_pos_port_x 0\n"
+		"vr_rl_pos_port_y 0\n"
+		"vr_rl_pos_port_z 0\n"
+		"vr_rl_pos_port_r 0\n"
+		"vr_rl_pos_chamber_x 0\n"
+		"vr_rl_pos_chamber_y 0\n"
+		"vr_rl_pos_chamber_z 0\n"
+		"vr_rl_pos_chamber_r 0\n"
+		"vr_rl_travel_scale 1.3\n"
+		"vr_rl_mag_seq -1\n"
+		"vr_rl_mag_frame -1\n"
+		"vr_rl_mag_move_x 0\n"
+		"vr_rl_mag_move_y 0\n"
+		"vr_rl_mag_move_z 0\n"
+		"vr_rl_hand_cut 1\n"
+		"vr_rl_hand_cut_pitch 0\n"
+		"vr_rl_hand_cut_yaw 0\n"
+	},
+};
 
 // ---------------------------------------------------------------------------------------------
 // weapon changes
@@ -1319,6 +1695,12 @@ static void RL_CheckWeapon( void )
 		}
 	}
 
+	for( i = 0; i < (int)( sizeof( rl_builtin_cfg ) / sizeof( rl_builtin_cfg[0] )); i++ )
+	{
+		if( !Q_stricmp( rl_builtin_cfg[i].model, base ))
+			gEngfuncs.Cbuf_AddText( rl_builtin_cfg[i].text );
+	}
+
 	RL_File( file, sizeof( file ));
 
 	if( gEngfuncs.fsapi->FileExists( file, false ))
@@ -1355,6 +1737,37 @@ void VR_ReloadSetGunPose( const vec3_t origin, const vec3_t angles, float scale 
 	VectorCopy( up, rl.gun_up );
 	rl.gun_scale = scale;
 	rl.gun_time = gp_cl->time;
+
+	// the barrel: the controller's (or the two hands') direction, unless the weapon is held far off it
+	{
+		vec3_t p, f, l, u;
+
+		if( !VR_GetHandBasis( 1, p, f, l, u ))
+			VectorCopy( fwd, f );
+		else
+		{
+			vec3_t two;
+
+			if( VR_TwoHandAim( two ))
+				VectorCopy( two, f );
+		}
+
+		VectorCopy( DotProduct( f, fwd ) > 0.96f ? f : fwd, rl.bore );
+	}
+}
+
+qboolean VR_ReloadBoreDir( vec3_t out )
+{
+	if( !rl.active || !rl.def )
+		return false;
+
+	VectorCopy( rl.bore, out );
+	return true;
+}
+
+qboolean VR_ReloadBoltInPlace( void )
+{
+	return rl.active && rl.def && RL_IsMP5();
 }
 
 // the animation the game itself plays on the viewmodel (before we replace it)
@@ -1764,7 +2177,7 @@ qboolean VR_ReloadLeftDraw( vr_rl_left_t *d )
 		VectorCopy( G[0], M[0] ); VectorCopy( G[1], M[1] ); VectorCopy( G[2], M[2] );
 
 		// bolt animation shows the hand with the bolt all the way back, so at "forward" the hand sits further forward
-		VectorMA( rl.gun_org, -shift, rl.gun_fwd, org );
+		VectorMA( rl.gun_org, -shift, rl.bore, org );
 		VectorMA( org, -o[0], rl.gun_fwd, org );
 		VectorMA( org, -o[1], rl.gun_left, org );
 		VectorMA( org, -o[2], rl.gun_up, org );
@@ -1957,6 +2370,7 @@ qboolean VR_ReloadExtraDraw( int which, vr_itemdraw_t *out )
 			RL_Place( RLP_GATE, at, at );
 			VectorMA( at, rl.def->rifle ? -1.0f : 1.0f, rl.def->rifle ? rl.gun_up : rl.gun_fwd, at );
 			RL_GunAxes( axes );
+			RL_InsertAxes( (const vec3_t *)axes, axes );
 			RL_MakeRound( &it );
 			VR_ItemDrawSetup( &it, at, (const vec3_t *)axes, out );
 			return true;
@@ -2496,13 +2910,45 @@ static qboolean RL_RoundTurn( float rot[3][3], vec3_t pivot, vec3_t to, vec3_t a
 	RL_HeldPos( pivot, hax );
 	w = bound( 0.0f, (float)( gp_cl->time - rl_held.since ) / 0.12f, 1.0f );
 
-	CrossProduct( hax[0], rl_held.rail_axes[0], v );
-	s = VectorNormalizeLength( v );
-	c = DotProduct( hax[0], rl_held.rail_axes[0] );
-	ang = atan2( s, c ) * w;
+	// the whole rotation from how it is held to how it goes in, as an axis and an angle, and w of it
+	{
+		float m[3][3];
 
-	if( s < 0.0001f )
-		VectorCopy( hax[2], v );	// the same way or the opposite: any axis across it
+		for( int k = 0; k < 3; k++ )
+		{
+			for( int j = 0; j < 3; j++ )
+				m[k][j] = rl_held.rail_axes[0][k] * hax[0][j] + rl_held.rail_axes[1][k] * hax[1][j] + rl_held.rail_axes[2][k] * hax[2][j];
+		}
+
+		c = bound( -1.0f, ( m[0][0] + m[1][1] + m[2][2] - 1.0f ) * 0.5f, 1.0f );
+		ang = acos( c );
+
+		if( c > -0.99f )
+		{
+			v[0] = m[2][1] - m[1][2];
+			v[1] = m[0][2] - m[2][0];
+			v[2] = m[1][0] - m[0][1];
+		}
+		else
+		{
+			// half a turn: the axis is the longest column of m + 1
+			int best = 0;
+
+			for( int j = 1; j < 3; j++ )
+			{
+				if( m[j][j] > m[best][best] )
+					best = j;
+			}
+
+			for( int k = 0; k < 3; k++ )
+				v[k] = m[k][best] + ( k == best ? 1.0f : 0.0f );
+		}
+
+		if( VectorNormalizeLength( v ) < 0.0001f )
+			VectorSet( v, 0.0f, 0.0f, 1.0f );
+
+		ang *= w;
+	}
 
 	s = sin( ang );
 	c = cos( ang );
@@ -2665,6 +3111,28 @@ The mouth of where a thing goes. seated = where it ends up, axis = the way it co
 is taken onto that line and slides in and out with your hand. Returns how far out it is (0 = seated, 1 = at the mouth), or -1 when it
 is not in the mouth.
 */
+// how a round lies while it goes in: the gun's axes, turned by this gun's insert pitch / yaw / roll. The controller has no say
+static void RL_InsertAxes( const vec3_t gun[3], vec3_t out[3] )
+{
+	float p = DEG2RAD( rl.ins[0] ), y = DEG2RAD( rl.ins[1] ), r = DEG2RAD( rl.ins[2] );
+	float cp = cos( p ), sp = sin( p ), cy = cos( y ), sy = sin( y ), cr = cos( r ), sr = sin( r );
+	const float m[3][3] =
+	{
+		{ cy * cp, sy * cp, -sp },
+		{ cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr },
+		{ cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr },
+	};
+	vec3_t res[3];
+
+	for( int i = 0; i < 3; i++ )
+	{
+		for( int k = 0; k < 3; k++ )
+			res[i][k] = m[i][0] * gun[0][k] + m[i][1] * gun[1][k] + m[i][2] * gun[2][k];
+	}
+
+	memcpy( out, res, sizeof( res ));
+}
+
 static float RL_Rail( const vec3_t obj, const vec3_t seated, const vec3_t axis, float depth, float width, const vec3_t axes[3] )
 {
 	vec3_t d, side;
@@ -2707,6 +3175,9 @@ static float RL_Rail( const vec3_t obj, const vec3_t seated, const vec3_t axis, 
 
 	for( i = 0; i < 3; i++ )
 		VectorCopy( axes[i], rl_held.rail_axes[i] );
+
+	if( rl_held.it.type == VRI_ROUND )
+		RL_InsertAxes( axes, rl_held.rail_axes );
 
 	VectorSubtract( rl_held.rail_pos, obj, rl_held.delta );
 
@@ -2806,7 +3277,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 
 			VectorSubtract( rl.lvel, rl.gvel, v );
 
-			if( DotProduct( v, rl.gun_up ) < -1.5f * vr_rl_slap_speed.value )
+			if( DotProduct( v, rl.gun_up ) < -2.3f * vr_rl_slap_speed.value )
 			{
 				RL_BoltHome();
 				break;
@@ -3040,7 +3511,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	}
 
 	rl.bolt_rot = ( ws->slide_back && RL_IsMP5( )) ? -vr_rl_mp5_rot.value : 0.0f;
-	rl.bolt_lift = ( ws->slide_back && RL_IsMP5( )) ? 0.25f : 0.0f;
+	rl.bolt_lift = ( ws->slide_back && RL_IsMP5( )) ? 0.3f : 0.0f;
 
 	// ---- what the game must not see ----
 	*mask |= 1 << RLB_B;
