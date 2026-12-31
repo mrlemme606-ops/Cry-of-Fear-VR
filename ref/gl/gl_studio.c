@@ -3014,6 +3014,10 @@ static void R_VRCapTriangle( vr_capvert_t *tri, const float *plane, int skin, co
 
 	side = !Q_strnicmp( bones[pvertbone[tri[0].vert]].name, "l_", 2 ) ? 1 : 0;
 
+	// dual wield: the model's other arm is not shown, and closing its cut left a disc floating beside the hand
+	if( r_vr_capghost && side == 1 )
+		return;
+
 	// left out by a vertex cut: an edge whose two ends stay is on the outline
 	if( g_studio.vr_filter )
 	{
@@ -3241,43 +3245,73 @@ typedef struct
 
 static byte vr_basehide[MAXSTUDIOVERTS], vr_vclass[MAXSTUDIOVERTS];
 
-static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, qboolean keep, qboolean resting )
+static qboolean R_VRIdleBone( int bone, matrix3x4 out );
+static void R_Mat34Mul( float out[3][4], const float a[3][4], const float b[3][4] );
+static void R_Mat34Inv( float out[3][4], const float m[3][4] );
+
+// stable = measure every arm vertex where it is in the resting pose (carried along by the wrist), whatever is playing now:
+// nothing is remembered from earlier frames, and the cut goes through the same spots of the arm in every animation
+static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, qboolean stable )
 {
-	static struct { const void *key; int slot, num; float d[MAXSTUDIOVERTS]; } kept[8];
-	static int next;
-	int k = -1, slot = RI.currententity == tr.viewent ? 0 : 1;
+	static matrix3x4 moved[MAXSTUDIOBONES], carry[2];
+	static byte state[MAXSTUDIOBONES];	// 0 = not worked out yet, 1 = use moved[], 2 = use the vertex as it is
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	const byte *vertbone = (const byte *)m_pStudioHeader + m_pSubModel->vertinfoindex;
+	const vec3_t *raw = (const vec3_t *)((byte *)m_pStudioHeader + m_pSubModel->vertindex);
+	qboolean have[2] = { false, false };
+	int nb = Q_min( m_pStudioHeader->numbones, MAXSTUDIOBONES );
 
-	if( keep )
+	memset( state, 0, sizeof( state ));
+
+	for( int side = 0; stable && side < 2; side++ )
 	{
-		for( int i = 0; i < 8; i++ )
+		for( int bone = 0; bone < nb; bone++ )
 		{
-			if( kept[i].key == m_pSubModel && kept[i].slot == slot && kept[i].num == numverts )
-				k = i;
-		}
+			matrix3x4 idle, inv;
 
-		if( k >= 0 && !resting )
-		{
-			memcpy( vr_dist, kept[k].d, numverts * sizeof( float ));
-			return;
+			if( !VR_CutBoneMatch( side, bones[bone].name ) || !R_VRIdleBone( bone, idle ))
+				continue;
+
+			R_Mat34Inv( inv, (const float (*)[4])idle );
+			R_Mat34Mul( carry[side], (const float (*)[4])g_studio.bonestransform[bone], (const float (*)[4])inv );
+			have[side] = true;
+			break;
 		}
 	}
 
 	for( int i = 0; i < numverts; i++ )
 	{
 		const vr_armcut_t *cut = &armcut[vr_vclass[i]];
+		int bone = vertbone[i];
+		vec3_t at;
 
-		vr_dist[i] = cut->on ? DotProduct( g_studio.verts[i], cut->eq ) + cut->eq[3] : 1.0f;
-	}
+		if( !cut->on )
+		{
+			vr_dist[i] = 1.0f;
+			continue;
+		}
 
-	if( keep && resting )
-	{
-		if( k < 0 )
-			k = next++ & 7;
+		VectorCopy( g_studio.verts[i], at );
 
-		kept[k].key = m_pSubModel;
-		kept[k].slot = slot;
-		kept[k].num = numverts;
-		memcpy( kept[k].d, vr_dist, numverts * sizeof( float ));
+		if( bone < nb && !state[bone] )
+		{
+			const char *name = bones[bone].name;
+			int side = !Q_strnicmp( name, "l_", 2 ) ? 1 : 0;
+			matrix3x4 idle;
+
+			state[bone] = 2;
+
+			if( have[side] && ( !Q_strnicmp( name, "l_", 2 ) || !Q_strnicmp( name, "r_", 2 )) && R_VRIdleBone( bone, idle ))
+			{
+				R_Mat34Mul( moved[bone], (const float (*)[4])carry[side], (const float (*)[4])idle );
+				state[bone] = 1;
+			}
+		}
+
+		if( bone < nb && state[bone] == 1 )
+			Matrix3x4_VectorTransform( moved[bone], raw[i], at );
+
+		vr_dist[i] = DotProduct( at, cut->eq ) + cut->eq[3];
 	}
 }
 
@@ -4070,13 +4104,13 @@ static void R_StudioDrawPoints( void )
 		g_studio.vr_filter = true;
 	}
 
-	if( vr_cutting && g_studio.vr_filter && !r_vr_capghost )
+	if(( vr_cutting && g_studio.vr_filter ) || r_vr_capghost )
 	{
-		float kb, kp;
-		qboolean gun = RI.currententity == tr.viewent, dual = R_StudioIsDualDraw();
+		// the weapon in your right hand only: the empty fists have no resting pose worth the name
+		qboolean stable = !r_vr_capghost && RI.currententity == tr.viewent && tr.viewent->model
+			&& !Q_stristr( tr.viewent->model->name, "v_actions" );
 
-		// (a shot's kick turns the gun for a moment, not the measured cut)
-		R_VRCutDistances( armcut, m_pSubModel->numverts, gun || dual, ( gun || dual ) && R_StudioSeqIsIdle() && !( gun && VR_ReloadKick( &kb, &kp )));
+		R_VRCutDistances( armcut, m_pSubModel->numverts, stable );
 	}
 
 	// generate shared normals for properly scaling glowing shell

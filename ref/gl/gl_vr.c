@@ -2075,6 +2075,8 @@ qboolean VR_DualScaleInfo( vec3_t origin, float *scale )
 	return vr_dual_pass && vr_dual_draw_scale > 0.01f;
 }
 
+static float VR_ModelNumber( const char *model, const char *key, float def );
+
 // Where the arm of the hand being drawn is cut off, as set up with the controller: a point c and the way n towards the hand. What is
 // behind it is not drawn. The renderer then fixes it to the wrist of the model (R_VRWeld), so it moves with the hand in animations
 qboolean VR_ArmPlane( vec3_t c, vec3_t n )
@@ -2090,12 +2092,26 @@ qboolean VR_ArmPlane( vec3_t c, vec3_t n )
 	cp = DEG2RAD( vr_dual_pass ? vr_dual_cut_pitch.value : ( vr_left_pass ? vr_lh_cut_pitch.value : vr_vm_cut_pitch.value ));
 	cy = DEG2RAD( vr_dual_pass ? vr_dual_cut_yaw.value : ( vr_left_pass ? vr_lh_cut_yaw.value : vr_vm_cut_yaw.value ));
 
-	// dual wield: the right hand's cut, mirrored (vr_dual_cut 5 = exactly the same, higher keeps more arm)
-	if( vr_dual_pass && vr_dual_follow.value != 0.0f )
+	// dual wield: exactly the right hand's cut of the same weapon, mirrored
+	if( vr_dual_pass )
 	{
-		cut = vr_vm_arm_cut.value + vr_dual_cut.value - 5.0f;
-		cp = DEG2RAD( vr_vm_cut_pitch.value );
-		cy = DEG2RAD( -vr_vm_cut_yaw.value );
+		char mine[64], right[64];
+
+		VR_ModelBaseName( vr_dual_model, mine, sizeof( mine ));
+		VR_ModelBaseName( tr.viewent && tr.viewent->model ? tr.viewent->model->name : "", right, sizeof( right ));
+
+		if( !Q_stricmp( mine, right ))
+		{
+			cut = vr_vm_arm_cut.value;	// (the same weapon in both hands: whatever the right one has now)
+			cp = DEG2RAD( vr_vm_cut_pitch.value );
+			cy = DEG2RAD( -vr_vm_cut_yaw.value );
+		}
+		else
+		{
+			cut = VR_ModelNumber( vr_dual_model, "vr_vm_arm_cut", vr_vm_arm_cut.value );
+			cp = DEG2RAD( VR_ModelNumber( vr_dual_model, "vr_vm_cut_pitch", 0.0f ));
+			cy = DEG2RAD( -VR_ModelNumber( vr_dual_model, "vr_vm_cut_yaw", 0.0f ));
+		}
 	}
 
 	// the left hand drawn from the weapon's model by the manual reload: its own cut, and no cut at all for a magazine that fell
@@ -2787,6 +2803,36 @@ static float VR_WeaponNumber( const char *base, const char *key, float def )
 	return v;
 }
 
+// one setting of any weapon (not only the held one): from your saved file for it, else from its built-in settings
+static float VR_ModelNumber( const char *model, const char *key, float def )
+{
+	char base[64], file[96], want[64];
+	const char *p;
+	byte *text;
+
+	VR_ModelBaseName( model, base, sizeof( base ));
+	def = VR_WeaponNumber( base, key, def );
+	VR_WeaponFileName( model, file, sizeof( file ));
+
+	if( !( text = gEngfuncs.fsapi->LoadFile( file, NULL, false )))
+		return def;
+
+	Q_snprintf( want, sizeof( want ), "%s ", key );
+
+	if(( p = Q_strstr( (const char *)text, want )))
+	{
+		p += Q_strlen( want );
+
+		while( *p == ' ' || *p == '"' )
+			p++;
+
+		def = Q_atof( p );
+	}
+
+	Mem_Free( text );
+	return def;
+}
+
 // the left hand weapon of a dual wield has its own settings per weapon (vr_dual_x ... vr_dual_scale), saved with
 // vr_weapon_save_left in vr_weaponleft_<weapon>.cfg and loaded again whenever that weapon is in the left hand
 
@@ -3121,7 +3167,6 @@ qboolean VR_IsMeleeModel( const char *base )
 // the muzzle flash of the left gun: the game draws none for it, so a short soft star is drawn in front of the left hand
 static void VR_DrawDualFlash( void )
 {
-	int saved_tmu;
 	float proj[16], view[16], k;
 	double now = gp_cl ? gp_cl->time : 0.0;
 	vec3_t c, p;
@@ -3130,7 +3175,6 @@ static void VR_DrawDualFlash( void )
 	if( now > vr_dual_flash_until || !vr.hand[0].valid )
 		return;
 
-	saved_tmu = glState.activeTMU;
 	k = bound( 0.0f, (float)( vr_dual_flash_until - now ) / 0.07f, 1.0f );
 	VectorMA( vr.hand[0].pos, vr_dual_muzzle.value, vr.hand[0].fwd, c );
 
@@ -3146,17 +3190,8 @@ static void VR_DrawDualFlash( void )
 	if( pglUseProgramObjectARB )
 		pglUseProgramObjectARB( 0 );
 
-	for( int unit = GL_MaxTextureUnits() - 1; unit >= 0; unit-- )
-	{
-		GL_SelectTexture( unit );
-		pglDisable( GL_TEXTURE_2D );
-	}
-
-	pglDisable( GL_SCISSOR_TEST );
+	GL_CleanupAllTextureUnits();
 	pglDisable( GL_CLIP_PLANE0 );
-
-	if( vr_dual_debug.value )
-		gEngfuncs.Con_Printf( "VR dual: flash drawn at %.0f %.0f %.0f\n", c[0], c[1], c[2] );
 	pglDisable( GL_STENCIL_TEST );
 	pglDisable( GL_FOG );
 	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
@@ -3198,7 +3233,6 @@ static void VR_DrawDualFlash( void )
 	pglPopMatrix();
 	pglMatrixMode( GL_MODELVIEW );
 	pglPopAttrib();
-	GL_SelectTexture( saved_tmu );
 }
 
 
@@ -3600,23 +3634,30 @@ void VR_DrawDualWeapon( void )
 
 	if( !drew_self )
 	{
-		// the arm is drawn by our renderer (cut and closed like the right one), the weapon by the game (its effects stay)
-		qboolean arm = false;
-
-		if( R_VRDualSplit( model, false ))
+		if( R_VRDualSplit( model, true ))
 		{
-			pglDisable( 0x8620 );	// GL_VERTEX_PROGRAM_ARB
-			pglDisable( 0x8804 );	// GL_FRAGMENT_PROGRAM_ARB
-			arm = VR_CofDrawDualSelf( origin, vang, model );
+			// the weapon, whole: no clip plane anywhere near it
+			wrote = VR_CofDrawDual( origin, vang );
+			R_VRDualRestore();
+
+			// the arm alone, cut
+			R_VRDualSplit( model, false );
+			R_StudioDualPoints();
+			VR_DualOuterClip( true );
+			VR_CofDrawDual( origin, vang );
+			VR_DualOuterClip( false );
+			native = R_StudioDualPoints() == 0;
 			R_VRDualRestore();
 		}
+		else
+		{
+			// arm and weapon can not be told apart in this model: it is drawn once, uncut rather than with a cut weapon
+			wrote = VR_CofDrawDual( origin, vang );
+			native = false;
 
-		if( arm )
-			R_VRDualSplit( model, true );
-
-		wrote = VR_CofDrawDual( origin, vang );
-		R_VRDualRestore();
-		native = false;
+			if( vr_dual_debug.value )
+				gEngfuncs.Con_Printf( "VR dual: %s has no separate arm and weapon meshes, so it is drawn uncut\n", model );
+		}
 	}
 
 	// a shot: the left gun has a round less (the game's own draw of it does not tell us its animation)
@@ -3633,13 +3674,7 @@ void VR_DrawDualWeapon( void )
 		static qboolean held;
 		qboolean down = ((int)gEngfuncs.pfnGetCvarFloat( "vr_in_buttons" ) & ( 1 << 1 )) != 0;
 
-		// (if the rounds were never read as more than 0, the reading is not to be trusted)
-		static qboolean counted;
-
-		if( has > 0 )
-			counted = true;
-
-		if( down && !held && !( counted && has == 0 ) && !gEngfuncs.pfnGetCvarFloat( "vr_in_dual_lmelee" ))
+		if( down && !held && has != 0 && !gEngfuncs.pfnGetCvarFloat( "vr_in_dual_lmelee" ))
 		{
 			vr_dual_flash_until = ( gp_cl ? gp_cl->time : 0.0 ) + 0.07;
 
@@ -3661,7 +3696,6 @@ void VR_DrawDualWeapon( void )
 		pglUseProgramObjectARB( 0 );
 
 	pglPopAttrib();
-	GL_CleanupAllTextureUnits();	// our renderer and the game both bound textures in there
 	pglDepthMask( GL_TRUE );
 	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
 
@@ -3695,6 +3729,7 @@ void VR_DrawDualWeapon( void )
 	pglPopMatrix();
 	pglDepthRange( gldepthmin, gldepthmax );
 
+	VR_DrawDualFlash();
 }
 
 // tell the engine whether we are dual wielding, and where the left hand shoots
@@ -5755,7 +5790,6 @@ void VR_EndEyePass( int eye )
 
 	VR_DrawTestScene();
 	VR_DrawHands();
-	VR_DrawDualFlash();
 	VR_DrawQuickSlots();
 
 	if( vr.use_fbo )
