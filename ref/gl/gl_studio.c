@@ -3251,7 +3251,7 @@ static void R_Mat34Inv( float out[3][4], const float m[3][4] );
 
 // stable = measure every arm vertex where it is in the resting pose (carried along by the wrist), whatever is playing now:
 // nothing is remembered from earlier frames, and the cut goes through the same spots of the arm in every animation
-static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, qboolean stable )
+static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, int stable )
 {
 	static matrix3x4 moved[MAXSTUDIOBONES], carry[2];
 	static byte state[MAXSTUDIOBONES];	// 0 = not worked out yet, 1 = use moved[], 2 = use the vertex as it is
@@ -3263,8 +3263,11 @@ static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, qboolean 
 
 	memset( state, 0, sizeof( state ));
 
-	for( int side = 0; stable && side < 2; side++ )
+	for( int side = 0; side < 2; side++ )
 	{
+		if( !( stable & ( 1 << side )))
+			continue;
+
 		for( int bone = 0; bone < nb; bone++ )
 		{
 			matrix3x4 idle, inv;
@@ -3682,6 +3685,94 @@ int R_VRDualSplit( const char *model, qboolean hide_arm )
 	return narm;
 }
 
+static qboolean R_VRIdleBone( int bone, matrix3x4 out );
+static void R_Mat34Mul( float out[3][4], const float a[3][4], const float b[3][4] );
+static void R_Mat34Inv( float out[3][4], const float m[3][4] );
+
+// Dual wield, left hand: how far its wrist has moved from where it rests (a shot's kick), seen from the controller. The weapon
+// is drawn by the game, so this comes from our own working out of the same pose (the cap pass)
+static struct { matrix3x4 rest, delta; qboolean have_rest, on; const void *model; double time; } r_vr_dualweld;
+
+static void R_VRDualWeldUpdate( void )
+{
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	vec3_t pos, f, l, u;
+	matrix3x4 hand, inv, now;
+
+	if( r_vr_dualweld.model != m_pStudioHeader )
+	{
+		memset( &r_vr_dualweld, 0, sizeof( r_vr_dualweld ));
+		r_vr_dualweld.model = m_pStudioHeader;
+	}
+
+	if( !VR_GetHandBasis( 0, pos, f, l, u ))
+		return;
+
+	for( int k = 0; k < 3; k++ )
+	{
+		hand[k][0] = f[k];
+		hand[k][1] = l[k];
+		hand[k][2] = u[k];
+		hand[k][3] = pos[k];
+	}
+
+	for( int b = 0; b < m_pStudioHeader->numbones; b++ )
+	{
+		if( !VR_CutBoneMatch( 0, bones[b].name ))
+			continue;
+
+		R_Mat34Inv( inv, (const float (*)[4])hand );
+		R_Mat34Mul( now, (const float (*)[4])inv, (const float (*)[4])g_studio.bonestransform[b] );
+
+		if( R_StudioSeqIsIdle( ))
+		{
+			Matrix3x4_Copy( r_vr_dualweld.rest, now );
+			r_vr_dualweld.have_rest = true;
+			r_vr_dualweld.on = false;
+		}
+		else if( r_vr_dualweld.have_rest )
+		{
+			R_Mat34Inv( inv, (const float (*)[4])r_vr_dualweld.rest );
+			R_Mat34Mul( r_vr_dualweld.delta, (const float (*)[4])now, (const float (*)[4])inv );
+			r_vr_dualweld.on = true;
+		}
+
+		r_vr_dualweld.time = gp_cl->time;
+		break;
+	}
+}
+
+// the left arm's cut plane goes along with that movement
+void R_VRDualWeld( vec3_t c, vec3_t n )
+{
+	vec3_t pos, f, l, u, d, lc, ln, mc, mn, outc, outn, diff;
+
+	if( !r_vr_dualweld.on || fabs( gp_cl->time - r_vr_dualweld.time ) > 0.2 || !VR_GetHandBasis( 0, pos, f, l, u ))
+		return;
+
+	VectorSubtract( c, pos, d );
+	VectorSet( lc, DotProduct( d, f ), DotProduct( d, l ), DotProduct( d, u ));
+	VectorSet( ln, DotProduct( n, f ), DotProduct( n, l ), DotProduct( n, u ));
+	Matrix3x4_VectorTransform( r_vr_dualweld.delta, lc, mc );
+	Matrix3x4_VectorRotate( r_vr_dualweld.delta, ln, mn );
+
+	for( int k = 0; k < 3; k++ )
+	{
+		outc[k] = pos[k] + f[k] * mc[0] + l[k] * mc[1] + u[k] * mc[2];
+		outn[k] = f[k] * mn[0] + l[k] * mn[1] + u[k] * mn[2];
+	}
+
+	VectorSubtract( outc, c, diff );
+	VectorNormalize( outn );
+
+	// (a different animation altogether: better where it was)
+	if( VectorLength( diff ) > 4.0f || DotProduct( outn, n ) < 0.7f )
+		return;
+
+	VectorCopy( outc, c );
+	VectorCopy( outn, n );
+}
+
 // the arm of the right hand's weapon: which arm holds it, and the cut of each
 static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 {
@@ -3721,6 +3812,21 @@ static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 
 		R_VRBoneOrigin( wrist[off], w );
 		R_VRBoneOrigin( bones[wrist[off]].parent, elbow );
+
+		// the forearm as it lies at rest against the wrist: the cut then does not move with the animations
+		{
+			matrix3x4 wi, ei, inv, carry;
+
+			if( R_VRIdleBone( wrist[off], wi ) && R_VRIdleBone( bones[wrist[off]].parent, ei ))
+			{
+				vec3_t at = { ei[0][3], ei[1][3], ei[2][3] };
+
+				R_Mat34Inv( inv, (const float (*)[4])wi );
+				R_Mat34Mul( carry, (const float (*)[4])g_studio.bonestransform[wrist[off]], (const float (*)[4])inv );
+				Matrix3x4_VectorTransform( carry, at, elbow );
+			}
+		}
+
 		VR_GripArmPlane( w, elbow, c, n );
 		R_VRSetCut( &cut[off], c, n );
 	}
@@ -3792,6 +3898,9 @@ static void R_StudioDrawPoints( void )
 	vr_armcut_t armcut[2];
 
 	memset( armcut, 0, sizeof( armcut ));
+
+	if( r_vr_capghost )
+		R_VRDualWeldUpdate();
 
 	if( r_vr_capghost )
 	{
@@ -4107,8 +4216,10 @@ static void R_StudioDrawPoints( void )
 	if(( vr_cutting && g_studio.vr_filter ) || r_vr_capghost )
 	{
 		// the weapon in your right hand only: the empty fists have no resting pose worth the name
-		qboolean stable = !r_vr_capghost && RI.currententity == tr.viewent && tr.viewent->model
-			&& !Q_stristr( tr.viewent->model->name, "v_actions" );
+		int stable = 0;	// bit 0 = right arm, bit 1 = left arm
+
+		if( !r_vr_capghost && RI.currententity == tr.viewent && tr.viewent->model && !Q_stristr( tr.viewent->model->name, "v_actions" ))
+			stable = Q_stristr( tr.viewent->model->name, "v_m16" ) ? 2 : 3;
 
 		R_VRCutDistances( armcut, m_pSubModel->numverts, stable );
 	}

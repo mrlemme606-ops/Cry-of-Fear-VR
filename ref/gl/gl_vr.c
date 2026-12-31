@@ -2181,6 +2181,9 @@ qboolean VR_ArmPlane( vec3_t c, vec3_t n )
 		VectorAdd( c, pb, c );
 	}
 
+	if( vr_dual_pass )
+		R_VRDualWeld( c, n );	// follows the left weapon's shot animation
+
 	return true;
 }
 

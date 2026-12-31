@@ -226,7 +226,7 @@ static CVAR_DEFINE_AUTO( vr_rl_recoil, "1", FCVAR_ARCHIVE, "shotgun and rifle re
 static CVAR_DEFINE_AUTO( vr_rl_rail, "1", FCVAR_ARCHIVE, "magazines and rounds slide into the gun with your hand. 0 = they go in at once when they are close" );
 static CVAR_DEFINE_AUTO( vr_rl_rail_width, "4.5", FCVAR_ARCHIVE, "how exactly you have to aim a magazine at its well" );
 static CVAR_DEFINE_AUTO( vr_rl_mag_lift, "3", FCVAR_ARCHIVE, "how far above your left hand the magazine in it is" );
-static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 1.6, and mostly downward)" );
+static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 1.3)" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_lock, "1", FCVAR_ARCHIVE, "MP5: a magazine goes in only with the charging handle locked back" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_notch, "1.8", FCVAR_ARCHIVE, "MP5: how far up you move the pulled handle to catch it in the notch" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_rot, "30", FCVAR_ARCHIVE, "MP5: how far the locked handle is turned up (degrees)" );
@@ -1497,7 +1497,7 @@ static const struct { const char *model, *text; } rl_builtin_cfg[] =
 		"vr_rl_pos_bolt_x 0\n"
 		"vr_rl_pos_bolt_y 0\n"
 		"vr_rl_pos_bolt_z 0\n"
-		"vr_rl_pos_bolt_r -5\n"
+		"vr_rl_pos_bolt_r -3\n"
 		"vr_rl_pos_gate_x 0\n"
 		"vr_rl_pos_gate_y 0\n"
 		"vr_rl_pos_gate_z 0\n"
@@ -1580,6 +1580,7 @@ static const struct { const char *model, *text; } rl_builtin_cfg[] =
 		"vr_rl_pos_chamber_r 0\n"
 		"vr_rl_travel_scale 1\n"
 		"vr_rl_set 3 0 0 0 0 120 0\n"
+		"vr_rl_set 4 0 0 0 0 0 180\n"
 		"vr_rl_shell_x 0.6\n"
 		"vr_rl_shell_y -2.1\n"
 		"vr_rl_shell_z -1.8\n"
@@ -1613,6 +1614,7 @@ static const struct { const char *model, *text; } rl_builtin_cfg[] =
 		"vr_rl_pos_chamber_r 0\n"
 		"vr_rl_travel_scale 1.35\n"
 		"vr_rl_set 3 0 0 0 105 0 0\n"
+		"vr_rl_set 4 0 0 0 0 0 50\n"
 		"vr_rl_shell_x 0.9\n"
 		"vr_rl_shell_y -1.6\n"
 		"vr_rl_shell_z -2\n"
@@ -1646,6 +1648,7 @@ static const struct { const char *model, *text; } rl_builtin_cfg[] =
 		"vr_rl_pos_chamber_r 0\n"
 		"vr_rl_travel_scale 1\n"
 		"vr_rl_set 3 0 0 0 70 0 0\n"
+		"vr_rl_set 4 0 0 0 0 0 -50\n"
 		"vr_rl_shell_x 0.5\n"
 		"vr_rl_shell_y -2\n"
 		"vr_rl_shell_z -2\n"
@@ -3024,7 +3027,9 @@ static qboolean RL_RoundTurn( float rot[3][3], vec3_t pivot, vec3_t to, vec3_t a
 		if( VectorNormalizeLength( v ) < 0.0001f )
 			VectorSet( v, 0.0f, 0.0f, 1.0f );
 
-		ang *= w;
+		// (in the half-turn case the axis' direction has to agree with the rest of the rotation)
+		if( c <= -0.99f && v[0] * ( m[2][1] - m[1][2] ) + v[1] * ( m[0][2] - m[2][0] ) + v[2] * ( m[1][0] - m[0][1] ) < 0.0f )
+			VectorNegate( v, v );
 	}
 
 	s = sin( ang );
@@ -3037,7 +3042,7 @@ static qboolean RL_RoundTurn( float rot[3][3], vec3_t pivot, vec3_t to, vec3_t a
 	// the hand alone: turned on about the round's centre by this gun's own angles (the thumb stays on the round)
 	if( !axes )
 	{
-		float ang2[3] = { rl.hrot[0] * w, rl.hrot[1] * w, rl.hrot[2] * w }, both[3][3];
+		float ang2[3] = { rl.hrot[0], rl.hrot[1], rl.hrot[2] }, both[3][3];
 		vec3_t gun[3], res[3];
 
 		RL_GunAxes( gun );
@@ -3379,15 +3384,13 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	{
 	case RL_READY:
 		// the MP5's locked handle: a slap from above sends it home
-		if( ws->slide_back && RL_IsMP5() && rl.zone_have[RLZ_BOLT] && RL_Dist( lpos, bolt ) < RL_Radius( RLP_BOLT, 7.0f ))
+		if( ws->slide_back && RL_IsMP5() && rl.zone_have[RLZ_BOLT] && RL_Dist( lpos, bolt ) < Q_max( 7.0f, RL_Radius( RLP_BOLT, 7.0f )))
 		{
 			vec3_t v;
 
 			VectorSubtract( rl.lvel, rl.gvel, v );
 
-			// a blow from above: fast downward, and mostly downward (reaching for the magazine goes at a slant)
-			if( DotProduct( v, rl.gun_up ) < -1.6f * vr_rl_slap_speed.value
-				&& -DotProduct( v, rl.gun_up ) > 0.75f * VectorLength( v ))
+			if( DotProduct( v, rl.gun_up ) < -1.3f * vr_rl_slap_speed.value )
 			{
 				RL_BoltHome();
 				break;
@@ -3621,7 +3624,7 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	}
 
 	rl.bolt_rot = ( ws->slide_back && RL_IsMP5( )) ? -vr_rl_mp5_rot.value : 0.0f;
-	rl.bolt_lift = ( ws->slide_back && RL_IsMP5( )) ? 1.2f : 0.0f;
+	rl.bolt_lift = ( ws->slide_back && RL_IsMP5( )) ? 0.95f : 0.0f;
 
 	// ---- what the game must not see ----
 	*mask |= 1 << RLB_B;
@@ -4008,7 +4011,7 @@ static void RL_RevolverTick( int buttons, int pressed, const vec3_t lpos, const 
 	{
 		if( pressed & ( 1 << RLB_B ))
 			close_it = true;
-		else if( right_speed > vr_rl_rv_swing.value && gp_cl->time > rl.rv_swing_ok && !( rl_held.valid && rl_held.railed ))
+		else if( right_speed > 1.2f * vr_rl_rv_swing.value && gp_cl->time > rl.rv_swing_ok && !( rl_held.valid && rl_held.railed ))
 			close_it = true;
 		else if( !rl_held.valid && !rl.rv_hand_busy && gp_cl->time > rl.rv_swing_ok && RL_Dist( lpos, gate ) < 4.5f && -DotProduct( hand_v, rl.gun_left ) > 22.0f )
 			close_it = true;	// the palm pushing it home from the left
@@ -4058,7 +4061,8 @@ static void RL_RevolverTick( int buttons, int pressed, const vec3_t lpos, const 
 		RL_Haptic( RLH_RIGHT, 2500.0f );
 	}
 
-	can_load = rl.rv_open && rl.rv_emptied && rl.rv_ang > open * 0.5f && clip >= 0 && clip < maxclip;
+	// (any chamber without a cartridge can be filled, whether the rest was tipped out or not)
+	can_load = rl.rv_open && ws->rv_gone > 0 && rl.rv_ang > open * 0.5f && clip >= 0 && clip < maxclip;
 
 	// ---- the rounds ----
 	VectorMA( gate, vr_rl_rv_gate_x.value, rl.gun_fwd, gate );
