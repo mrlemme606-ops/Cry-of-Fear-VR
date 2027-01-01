@@ -2963,6 +2963,7 @@ static struct vr_capseg_s
 	byte	side;		// 0 = right arm, 1 = left arm
 } vr_caps[VR_CAP_MAX];
 static int vr_ncaps;
+static qboolean vr_cap_glove;	// close the end with the glove's texture alone
 static byte vr_cutvert[MAXSTUDIOVERTS];	// this vertex is hidden by an arm cut (not because its bone is hidden)
 
 typedef struct
@@ -3195,8 +3196,17 @@ static void R_VRCapDraw( void )
 			}
 		}
 
+		qboolean hasglove = false;
+		const mstudiotexture_t *tex = (const mstudiotexture_t *)((byte *)m_pStudioHeader + m_pStudioHeader->textureindex);
+
+		for( int k = 0; k < norder && vr_cap_glove; k++ )
+			hasglove |= Q_stristr( tex[order[k]].name, "glove" ) != NULL;
+
 		for( int k = 0; k < norder; k++ )
 		{
+			if( hasglove && !Q_stristr( tex[order[k]].name, "glove" ))
+				continue;
+
 			R_StudioSetupSkin( m_pStudioHeader, order[k] );
 			pglBegin( GL_TRIANGLES );
 
@@ -3251,7 +3261,7 @@ static void R_Mat34Inv( float out[3][4], const float m[3][4] );
 
 // stable = measure every arm vertex where it is in the resting pose (carried along by the wrist), whatever is playing now:
 // nothing is remembered from earlier frames, and the cut goes through the same spots of the arm in every animation
-static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, int stable )
+static void R_VRCutDistances( const vr_armcut_t *armcut, const vr_armcut_t *armend, int numverts, int stable )
 {
 	static matrix3x4 moved[MAXSTUDIOBONES], carry[2];
 	static byte state[MAXSTUDIOBONES];	// 0 = not worked out yet, 1 = use moved[], 2 = use the vertex as it is
@@ -3315,6 +3325,11 @@ static void R_VRCutDistances( const vr_armcut_t *armcut, int numverts, int stabl
 			Matrix3x4_VectorTransform( moved[bone], raw[i], at );
 
 		vr_dist[i] = DotProduct( at, cut->eq ) + cut->eq[3];
+
+		const vr_armcut_t *end = &armend[vr_vclass[i]];
+
+		if( end->on )
+			vr_dist[i] = Q_min( vr_dist[i], DotProduct( at, end->eq ) + end->eq[3] );
 	}
 }
 
@@ -3842,6 +3857,316 @@ static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 	}
 }
 
+/*
+===============
+Where the arm of a model really ends
+
+The arms of the weapon models stop somewhere behind the wrist, often raggedly (the sleeve that went on from there is not drawn).
+A cut behind that point only crosses part of the arm, and only that part gets closed: the rest is an open gap. So the open edges
+of the arm are looked for in the resting pose. The rearmost of them is the end of the arm, and its point nearest to the hand is the
+furthest back a cut can be and still go all the way around. Worked out once for each model.
+===============
+*/
+#define VR_END_VERTS	4096
+#define VR_END_EDGES	24576
+#define VR_END_BAND	2.0f	// model units: open edges this close to the rearmost one are the same end
+#define VR_END_REACH	8.0f	// never further into the arm than this from the rearmost point
+#define VR_END_WRIST	-0.3f	// and never into the hand
+
+static int R_VREndEdgeCmp( const void *a, const void *b )
+{
+	uint x = *(const uint *)a, y = *(const uint *)b;
+
+	return x < y ? -1 : ( x > y ? 1 : 0 );
+}
+
+static int R_VREndRoot( int *parent, int i )
+{
+	while( parent[i] != i )
+		i = parent[i] = parent[parent[i]];
+
+	return i;
+}
+
+// pts = welded points, s = how far each is in front of the wrist (negative = behind), edges = every triangle edge as
+// ( low << 16 | high ). result: the s of the furthest back a cut may be
+static qboolean R_VRFindArmEnd( int npts, const float *s, uint *edges, int nedges, float *result )
+{
+	static int parent[VR_END_VERTS];
+	static byte open[VR_END_VERTS];
+	static float lo[VR_END_VERTS], hi[VR_END_VERTS];
+	float rear = 0.0f, end;
+	qboolean found = false;
+
+	for( int i = 0; i < npts; i++ )
+	{
+		parent[i] = i;
+		open[i] = 0;
+		lo[i] = 1e9f;
+		hi[i] = -1e9f;
+	}
+
+	qsort( edges, nedges, sizeof( *edges ), R_VREndEdgeCmp );
+
+	// an edge that belongs to one triangle only is an open edge
+	for( int i = 0, j; i < nedges; i = j )
+	{
+		for( j = i + 1; j < nedges && edges[j] == edges[i]; j++ );
+
+		if( j - i == 1 )
+		{
+			int a = edges[i] >> 16, b = edges[i] & 0xffff;
+
+			open[a] = open[b] = 1;
+			parent[R_VREndRoot( parent, a )] = R_VREndRoot( parent, b );
+		}
+	}
+
+	for( int i = 0; i < npts; i++ )
+	{
+		int r;
+
+		if( !open[i] )
+			continue;
+
+		r = R_VREndRoot( parent, i );
+		lo[r] = Q_min( lo[r], s[i] );
+		hi[r] = Q_max( hi[r], s[i] );
+
+		if( s[i] < rear )
+		{
+			rear = s[i];
+			found = true;
+		}
+	}
+
+	if( !found )
+		return false;
+
+	end = rear;
+
+	for( int i = 0; i < npts; i++ )
+	{
+		if( open[i] && R_VREndRoot( parent, i ) == i && lo[i] <= rear + VR_END_BAND )
+			end = Q_max( end, hi[i] );
+	}
+
+	*result = Q_min( end + 0.05f, Q_min( rear + VR_END_REACH, VR_END_WRIST ));
+	return true;
+}
+
+// the wrist of one arm of the model in the resting pose, and the way from the elbow to it
+static int R_VRWristBone( int side, vec3_t wrist, vec3_t dir, float *scale )
+{
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	matrix3x4 w, e;
+
+	for( int b = 0; b < m_pStudioHeader->numbones && b < MAXSTUDIOBONES; b++ )
+	{
+		if( !VR_CutBoneMatch( side, bones[b].name ) || bones[b].parent < 0 )
+			continue;
+
+		if( !R_VRIdleBone( b, w ) || !R_VRIdleBone( bones[b].parent, e ))
+			return -1;
+
+		VectorSet( wrist, w[0][3], w[1][3], w[2][3] );
+		VectorSet( dir, w[0][3] - e[0][3], w[1][3] - e[1][3], w[2][3] - e[2][3] );
+		*scale = sqrt( w[0][0] * w[0][0] + w[1][0] * w[1][0] + w[2][0] * w[2][0] );
+
+		if( VectorLength( dir ) < 0.001f || *scale < 0.001f )
+			return -1;
+
+		VectorNormalize( dir );
+		return b;
+	}
+
+	return -1;
+}
+
+// the end of one arm of the model being drawn, in model units in front of its wrist. glove = look at the glove alone
+static qboolean R_VRArmEnd( int side, qboolean dual, qboolean glove, float *result )
+{
+	static struct { char name[64]; int length, side; qboolean dual, glove, found; float end; } cache[32];
+	static int ncache, next;
+	static vec3_t pts[VR_END_VERTS];
+	static float dist[VR_END_VERTS];
+	static uint edges[VR_END_EDGES];
+	static int weld[MAXSTUDIOVERTS];
+	static matrix3x4 idle[MAXSTUDIOBONES];
+	static byte have[MAXSTUDIOBONES];
+	const mstudiobone_t *bones = (const mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	const mstudiotexture_t *tex = (const mstudiotexture_t *)((byte *)m_pStudioHeader + m_pStudioHeader->textureindex);
+	const short *skinref = (const short *)((byte *)m_pStudioHeader + m_pStudioHeader->skinindex);
+	vec3_t wrist, dir;
+	float scale, end = 0.0f;
+	int npts = 0, nedges = 0, slot;
+	qboolean found;
+
+	for( int i = 0; i < ncache; i++ )
+	{
+		if( cache[i].length == m_pStudioHeader->length && cache[i].side == side && cache[i].dual == dual && cache[i].glove == glove
+			&& !Q_strcmp( cache[i].name, m_pStudioHeader->name ))
+		{
+			*result = cache[i].end;
+			return cache[i].found;
+		}
+	}
+
+	if( R_VRWristBone( side, wrist, dir, &scale ) < 0 )
+		return false;
+
+	memset( have, 0, sizeof( have ));
+
+	for( int part = 0; part < m_pStudioHeader->numbodyparts; part++ )
+	{
+		const mstudiobodyparts_t *bp = (const mstudiobodyparts_t *)((byte *)m_pStudioHeader + m_pStudioHeader->bodypartindex) + part;
+
+		if( bp->nummodels <= 0 )
+			continue;
+
+		int which = ( RI.currententity->curstate.body / Q_max( 1, bp->base )) % bp->nummodels;
+		const mstudiomodel_t *sm = (const mstudiomodel_t *)((byte *)m_pStudioHeader + bp->modelindex) + which;
+		const mstudiomesh_t *mesh = (const mstudiomesh_t *)((byte *)m_pStudioHeader + sm->meshindex);
+		const byte *vertbone = (const byte *)m_pStudioHeader + sm->vertinfoindex;
+		const vec3_t *raw = (const vec3_t *)((byte *)m_pStudioHeader + sm->vertindex);
+
+		for( int i = 0; i < sm->numverts && i < MAXSTUDIOVERTS; i++ )
+			weld[i] = -1;
+
+		for( int m = 0; m < sm->nummesh; m++, mesh++ )
+		{
+			const char *texname = tex[skinref[mesh->skinref]].name;
+			const short *cmds = (const short *)((byte *)m_pStudioHeader + mesh->triindex);
+			const short *p = cmds;
+			qboolean arm = true;
+			int n;
+
+			if( !VR_ArmTexture( texname, dual ) || ( glove && !Q_stristr( texname, "glove" )))
+				continue;
+
+			// all of it on this arm, on bones that are shown?
+			while( arm && ( n = *( p++ )))
+			{
+				for( n = abs( n ); n > 0; n--, p += 4 )
+				{
+					const char *name = bones[vertbone[p[0]]].name;
+
+					if( Q_strnicmp( name, side ? "l_" : "r_", 2 ) || VR_ViewModelBoneHidden( name ))
+					{
+						arm = false;
+						break;
+					}
+				}
+			}
+
+			if( !arm )
+				continue;
+
+			p = cmds;
+
+			while(( n = *( p++ )))
+			{
+				qboolean fan = n < 0;
+				int first = 0, prev[2] = { 0, 0 };
+
+				n = abs( n );
+
+				for( int k = 0; k < n; k++, p += 4 )
+				{
+					int v = p[0], id = weld[v], bone = vertbone[v];
+
+					if( id < 0 )
+					{
+						vec3_t at;
+
+						if( !have[bone] )
+						{
+							if( !R_VRIdleBone( bone, idle[bone] ))
+								return false;
+
+							have[bone] = 1;
+						}
+
+						Matrix3x4_VectorTransform( idle[bone], raw[v], at );
+
+						// one point for the copies of a vertex along the seams of the texture
+						for( id = 0; id < npts && VectorDistance( pts[id], at ) > 0.02f * scale; id++ );
+
+						if( id == npts )
+						{
+							vec3_t d;
+
+							if( npts >= VR_END_VERTS )
+								return false;
+
+							VectorCopy( at, pts[npts] );
+							VectorSubtract( at, wrist, d );
+							dist[npts++] = DotProduct( d, dir ) / scale;
+						}
+
+						weld[v] = id;
+					}
+
+					if( k == 0 )
+						first = id;
+
+					if( k >= 2 )
+					{
+						int a = fan ? first : prev[0], b = prev[1];
+
+						if( a != b && b != id && a != id && nedges + 3 <= VR_END_EDGES )
+						{
+							edges[nedges++] = ( (uint)Q_min( a, b ) << 16 ) | Q_max( a, b );
+							edges[nedges++] = ( (uint)Q_min( b, id ) << 16 ) | Q_max( b, id );
+							edges[nedges++] = ( (uint)Q_min( a, id ) << 16 ) | Q_max( a, id );
+						}
+					}
+
+					prev[0] = prev[1];
+					prev[1] = id;
+				}
+			}
+		}
+	}
+
+	found = R_VRFindArmEnd( npts, dist, edges, nedges, &end );
+
+	slot = ncache < 32 ? ncache++ : ( next++ & 31 );
+	Q_strncpy( cache[slot].name, m_pStudioHeader->name, sizeof( cache[slot].name ));
+	cache[slot].length = m_pStudioHeader->length;
+	cache[slot].side = side;
+	cache[slot].dual = dual;
+	cache[slot].glove = glove;
+	cache[slot].found = found;
+	cache[slot].end = *result = end;
+
+	if( found )
+		gEngfuncs.Con_Printf( "VR cut end: %s arm of %s%s: the %s ends %.2f units behind the wrist\n", side ? "l_" : "r_",
+			m_pStudioHeader->name, dual ? " (dual)" : "", glove ? "glove" : "arm", -end );
+
+	return found;
+}
+
+// the plane across the forearm at that place, where the wrist is right now
+static qboolean R_VREndPlane( int side, float end, vec3_t c, vec3_t n )
+{
+	matrix3x4 idle, inv, carry;
+	vec3_t wrist, dir;
+	float scale;
+	int b = R_VRWristBone( side, wrist, dir, &scale );
+
+	if( b < 0 || !R_VRIdleBone( b, idle ))
+		return false;
+
+	R_Mat34Inv( inv, (const float (*)[4])idle );
+	R_Mat34Mul( carry, (const float (*)[4])g_studio.bonestransform[b], (const float (*)[4])inv );
+	Matrix3x4_VectorRotate( carry, dir, n );
+	VectorNormalize( n );
+	R_VRBoneOrigin( b, c );
+	VectorMA( c, end * scale, n, c );
+	return true;
+}
+
 // Dual wield, left hand: the closed end of the arm is made while the gun rests and then only carried along by the wrist, so its
 // shape and texture stay the same through every animation
 static void R_VRDualCapHold( void )
@@ -3969,9 +4294,12 @@ static void R_StudioDrawPoints( void )
 
 	vr_ncaps = 0;
 
-	vr_armcut_t armcut[2];
+	vr_armcut_t armcut[2], armend[2];
+	qboolean cuffcut = false;	// dual wield: the left arm is cut at its glove cuff
 
 	memset( armcut, 0, sizeof( armcut ));
+	memset( armend, 0, sizeof( armend ));
+	vr_cap_glove = false;
 
 	if( r_vr_capghost )
 		R_VRDualWeldUpdate();
@@ -4188,8 +4516,37 @@ static void R_StudioDrawPoints( void )
 				}
 			}
 
+			float cuffmove = 0.0f;
+
+			if( dualdraw && VR_DualCuffCut( &cuffmove ))
+			{
+				for( int side = 0; side < 2; side++ )
+				{
+					qboolean shown = false;
+					float end;
+					vec3_t c, n;
+
+					for( int b = 0; b < nb && !shown; b++ )
+						shown = !bonehide[b] && VR_CutBoneMatch( side, vrbones[b].name );
+
+					if( !shown )
+						continue;
+
+					// where the glove ends. a model without a texture of that name: a little behind the wrist
+					if( R_VRArmEnd( side, true, true, &end ))
+						vr_cap_glove = true;
+					else end = VR_DualWristCut() >= 0.0f ? -VR_DualWristCut() : -2.5f;
+
+					if( R_VREndPlane( side, end - cuffmove, c, n ))
+					{
+						R_VRSetCut( &armcut[side], c, n );
+						cuffcut = true;
+					}
+				}
+			}
+
 			vec3_t dn, dc;
-			qboolean dcut = dualdraw && wristcut < 0.0f && VR_DualCutPlane( dn, dc );	// no wrist found: the old plane
+			qboolean dcut = dualdraw && !cuffcut && wristcut < 0.0f && VR_DualCutPlane( dn, dc );	// no wrist found: the old plane
 
 			for( int i = 0; i < numverts; i++ )
 			{
@@ -4202,9 +4559,9 @@ static void R_StudioDrawPoints( void )
 				if( dualdraw && !g_studio.vr_hidden[i] && pb < nb )
 				{
 					// the sleeve of the left weapon, and whatever of the arm is before the wrist
-					if( armhide[pb] )
+					if( armhide[pb] && !cuffcut )
 						g_studio.vr_hidden[i] = 1;
-					else if( wristcut >= 0.0f )
+					else if( wristcut >= 0.0f && !cuffcut )
 					{
 						for( int side = 0; side < 2; side++ )
 						{
@@ -4241,7 +4598,7 @@ static void R_StudioDrawPoints( void )
 			{
 				vec3_t c, n;
 
-				if( R_VRControllerPlane( c, n ))
+				if( !cuffcut && R_VRControllerPlane( c, n ))
 				{
 					R_VRSetCut( &armcut[0], c, n );
 					armcut[1] = armcut[0];
@@ -4250,6 +4607,17 @@ static void R_StudioDrawPoints( void )
 			else if( RI.currententity == tr.viewent )
 			{
 				R_VRWeaponCuts( armcut, bonehide, nb );
+
+				if( VR_CutEndWanted( ))
+				{
+					// the arm that holds the weapon
+					int side = VR_ViewModelMirror() ? 1 : 0;
+					float end;
+					vec3_t c, n;
+
+					if( R_VRArmEnd( side, false, false, &end ) && R_VREndPlane( side, end, c, n ))
+						R_VRSetCut( &armend[side], c, n );
+				}
 			}
 			else if( RI.currententity == &vr_lhand_ent )
 			{
@@ -4292,10 +4660,10 @@ static void R_StudioDrawPoints( void )
 		// the weapon in your right hand only: the empty fists have no resting pose worth the name
 		int stable = 0;	// bit 0 = right arm, bit 1 = left arm
 
-		if( !r_vr_capghost && RI.currententity == tr.viewent && tr.viewent->model && !Q_stristr( tr.viewent->model->name, "v_actions" ))
+		if( cuffcut || ( !r_vr_capghost && RI.currententity == tr.viewent && tr.viewent->model && !Q_stristr( tr.viewent->model->name, "v_actions" )))
 			stable = 3;
 
-		R_VRCutDistances( armcut, m_pSubModel->numverts, stable );
+		R_VRCutDistances( armcut, armend, m_pSubModel->numverts, stable );
 	}
 
 	// generate shared normals for properly scaling glowing shell

@@ -285,6 +285,9 @@ static CVAR_DEFINE_AUTO( vr_dual_cut_yaw, "0", FCVAR_ARCHIVE, "tilt of the left 
 static CVAR_DEFINE_AUTO( vr_ui_key, "1", FCVAR_ARCHIVE, "the window is the floating UI. If something of the game covers all of it with opaque black (it did while dual wielding), black counts as see-through. 0 = never, 1 = only when the window is covered, 2 = always" );
 static CVAR_DEFINE_AUTO( vr_ui_key_boost, "1", FCVAR_ARCHIVE, "how solid the UI is drawn when the black cover is removed (1 = like on black, higher = brighter on the world)" );
 static CVAR_DEFINE_AUTO( vr_ui_trace, "0", 0, "1 = print which 2D draw step turns the middle of the window into opaque black (to find what draws the black cover)" );
+static CVAR_DEFINE_AUTO( vr_cut_end, "0", 0, "1 = the arm cut never lies behind the ragged end of the model's own arm, so the closed end is always complete (saved per weapon, on for the M16)" );
+static CVAR_DEFINE_AUTO( vr_dual_cuff_cut, "1", FCVAR_ARCHIVE, "1 = the left arm of a dual wield is cut at the end of its glove cuff, fixed to the model (no skin, same in every animation). 0 = the old cut held at the controller" );
+static CVAR_DEFINE_AUTO( vr_dual_cuff, "0", FCVAR_ARCHIVE, "moves the cuff cut of the left arm of a dual wield, in model units: bigger = more arm, negative = into the hand" );
 static CVAR_DEFINE_AUTO( vr_cut_follow, "0", FCVAR_ARCHIVE, "1 = the cut of the arm follows the wrist of the weapon model through its animations (shotgun slide, reloading); 0 = fixed to the controller" );
 static CVAR_DEFINE_AUTO( vr_cut_bone, "r_wr", FCVAR_ARCHIVE, "wrist bone of the right hand's weapon model that the arm cut follows (part of the name, separated by +). vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_lh_cut_bone, "l_wr", FCVAR_ARCHIVE, "wrist bone of the universal left hand that its arm cut follows" );
@@ -520,6 +523,9 @@ void VR_InitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_clip_all );
 	gEngfuncs.Cvar_RegisterVariable( &vr_dual_follow );
 	gEngfuncs.Cvar_RegisterVariable( &vr_cut_follow );
+	gEngfuncs.Cvar_RegisterVariable( &vr_cut_end );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cuff_cut );
+	gEngfuncs.Cvar_RegisterVariable( &vr_dual_cuff );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_key );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_key_boost );
 	gEngfuncs.Cvar_RegisterVariable( &vr_ui_trace );
@@ -2032,6 +2038,29 @@ qboolean VR_DualDebugWanted( void )
 	return vr_dual_debug.value != 0.0f;
 }
 
+qboolean VR_CutEndWanted( void )
+{
+	return vr_cut_end.value != 0.0f;
+}
+
+qboolean VR_DualCuffCut( float *offset )
+{
+	*offset = vr_dual_cuff.value;
+	return vr_dual_cuff_cut.value != 0.0f;
+}
+
+// is a mesh with this texture drawn, and cut off behind the wrist?
+qboolean VR_ArmTexture( const char *texname, qboolean dual )
+{
+	if( VR_ListMatches( vr_vm_hide_tex.string, texname, true ))
+		return false;
+
+	if( dual )	// the left weapon of a dual wield tells its arm by the bones
+		return true;
+
+	return VR_ListMatches( vr_vm_clip_tex.string, texname, true );
+}
+
 float VR_DualWristCut( void )
 {
 	return vr_dual_wrist.value < 0.0f ? -1.0f : Q_max( 0.0f, vr_dual_keep.value + vr_dual_wrist.value );
@@ -2637,7 +2666,7 @@ extern convar_t vr_rl_grip_radius, vr_rl_grip_x, vr_rl_grip_y, vr_rl_grip_z;
 static convar_t *vr_tune_vars[] =
 {
 	&vr_vm_grip_x, &vr_vm_grip_y, &vr_vm_grip_z, &vr_vm_pitch, &vr_vm_yaw,
-	&vr_vm_roll, &vr_vm_flip_roll, &vr_vm_scale, &vr_hand_pitch, &vr_vm_arm_cut, &vr_vm_cut_pitch, &vr_vm_cut_yaw,
+	&vr_vm_roll, &vr_vm_flip_roll, &vr_vm_scale, &vr_hand_pitch, &vr_vm_arm_cut, &vr_vm_cut_pitch, &vr_vm_cut_yaw, &vr_cut_end,
 	&vr_light_x, &vr_light_y, &vr_light_z, &vr_scope_x, &vr_scope_y, &vr_scope_z, &vr_scope_radius, &vr_scope_fov,
 	&vr_light_pitch, &vr_light_yaw, &vr_vm_mirror, &vr_aim_pitch, &vr_aim_yaw, &vr_anim_mask, &vr_rl_grip_radius, &vr_rl_grip_x, &vr_rl_grip_y, &vr_rl_grip_z, &vr_muzzle_x, &vr_muzzle_y, &vr_muzzle_z,
 	// the cut of the left hand gripping the weapon (sniper rifle, M4...): saved per weapon with vr_weapon_save
@@ -2706,7 +2735,7 @@ static const char *vr_builtin_profiles[][2] =
 	{ "v_g43", "vr_vm_grip_x 4\nvr_vm_grip_y -1.5\nvr_vm_grip_z -2\nvr_vm_pitch 0\nvr_vm_yaw 2.3\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5.9\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 30\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 16\nvr_rl_grip_y 0\nvr_rl_grip_z 0\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 0.9\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 8.59874\nvr_hb_y -0.225109\nvr_hb_z -1.04299\nvr_hb_sx 41.605\nvr_hb_sy 3.24977\nvr_hb_sz 7.259\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_glock", "vr_vm_grip_x 13\nvr_vm_grip_y -4\nvr_vm_grip_z -3\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.5\nvr_hand_pitch 60\nvr_vm_arm_cut 5.9\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 10\nvr_rl_grip_x 12\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 1.92536\nvr_hb_y -0.007073\nvr_hb_z -2.10038\nvr_hb_sx 9.35443\nvr_hb_sy 2.5\nvr_hb_sz 6.74982\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_lantern", "vr_vm_grip_x 9\nvr_vm_grip_y 3\nvr_vm_grip_z -2\nvr_vm_pitch 20\nvr_vm_yaw 10\nvr_vm_roll 20\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 7\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n\nvr_hb_x -3.4797\nvr_hb_y 3.72992\nvr_hb_z -6.46334\nvr_hb_sx 6\nvr_hb_sy 6\nvr_hb_sz 10\nvr_hb_pitch 55\nvr_hb_yaw 0\nvr_hb_roll 45" },
-	{ "v_m16", "vr_vm_grip_x 6\nvr_vm_grip_y -2.5\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_rl_grip_radius 8\nvr_rl_grip_x 18\nvr_rl_grip_y 0\nvr_rl_grip_z 0\n\nvr_hb_x 7.12818\nvr_hb_y -0.127651\nvr_hb_z 1.6\nvr_hb_sx 38.8224\nvr_hb_sy 3.1589\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
+	{ "v_m16", "vr_vm_grip_x 6\nvr_vm_grip_y -2.5\nvr_vm_grip_z -4\nvr_vm_pitch 0\nvr_vm_yaw 0\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_cut_end 1\nvr_rl_grip_radius 8\nvr_rl_grip_x 18\nvr_rl_grip_y 0\nvr_rl_grip_z 0\n\nvr_hb_x 7.12818\nvr_hb_y -0.127651\nvr_hb_z 1.6\nvr_hb_sx 38.8224\nvr_hb_sy 3.1589\nvr_hb_sz 3\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
 	{ "v_mobile", "vr_vm_grip_x 8\nvr_vm_grip_y -4\nvr_vm_grip_z 2\nvr_vm_pitch 0\nvr_vm_yaw -60\nvr_vm_roll -40\nvr_vm_flip_roll 0\nvr_vm_scale 0.6\nvr_hand_pitch 60\nvr_vm_arm_cut 6\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch -10\nvr_light_yaw -80\nvr_vm_mirror -1\n\nvr_hb_x 0\nvr_hb_y 0\nvr_hb_z -4\nvr_hb_sx 4\nvr_hb_sy 4\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0" },
 	{ "v_mp5", "vr_vm_grip_x 10\nvr_vm_grip_y -4\nvr_vm_grip_z -5\nvr_vm_pitch 5\nvr_vm_yaw -4\nvr_vm_roll 0\nvr_vm_flip_roll 0\nvr_vm_scale 0.4\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 20\nvr_vm_cut_yaw 50\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\nvr_aim_pitch 0\nvr_aim_yaw 0\nvr_anim_mask 0\nvr_rl_grip_radius 8\nvr_rl_grip_x 20\nvr_rl_grip_y -4\nvr_rl_grip_z -4\nvr_muzzle_x 0\nvr_muzzle_y 0\nvr_muzzle_z 0\nvr_lh_arm_cut 6.6\nvr_lh_cut_pitch 30\nvr_lh_cut_yaw 0\nvr_grip_arm_cut 1\nvr_grip_arm_cut_pitch 0\nvr_grip_arm_cut_yaw 0\nvr_hb_x 3.97768\nvr_hb_y 0.991284\nvr_hb_z 1\nvr_hb_sx 20.4295\nvr_hb_sy 3.40648\nvr_hb_sz 5\nvr_hb_pitch 0\nvr_hb_yaw 0\nvr_hb_roll 0\nvr_hb_dmg 1\nvr_hb_melee -1\n" },
 	{ "v_nightstick", "vr_vm_grip_x 8\nvr_vm_grip_y -3\nvr_vm_grip_z -3\nvr_vm_pitch 95\nvr_vm_yaw -150\nvr_vm_roll -90\nvr_vm_flip_roll 0\nvr_vm_scale 0.45\nvr_hand_pitch 60\nvr_vm_arm_cut 5\nvr_vm_cut_pitch 0\nvr_vm_cut_yaw 0\nvr_light_x 6\nvr_light_y 0\nvr_light_z 0\nvr_scope_x 0.4\nvr_scope_y -0.3\nvr_scope_z 2.5\nvr_scope_radius 0.4\nvr_scope_fov 2\nvr_light_pitch 0\nvr_light_yaw 0\nvr_vm_mirror -1\n\nvr_hb_x 3\nvr_hb_y -5\nvr_hb_z -2\nvr_hb_sx 18\nvr_hb_sy 5\nvr_hb_sz 3\nvr_hb_pitch 30\nvr_hb_yaw -110\nvr_hb_roll 0" },
@@ -3893,7 +3922,7 @@ static void VR_UpdateWeaponProfile( void )
 			// that had no file of its own play its draw and holster animations again
 			// the tilt of the weapon hand's arm cut likewise starts level: these are kept in config.cfg with whatever the last gun
 			// of the previous session had, and guns whose settings do not name them (M16, P345) were then cut at that slant
-			if( vr_tune_vars[i] == &vr_vm_cut_pitch || vr_tune_vars[i] == &vr_vm_cut_yaw )
+			if( vr_tune_vars[i] == &vr_vm_cut_pitch || vr_tune_vars[i] == &vr_vm_cut_yaw || vr_tune_vars[i] == &vr_cut_end )
 			{
 				vr_tune_base[i] = 0.0f;
 				gEngfuncs.Cvar_SetValue( vr_tune_vars[i]->name, 0.0f );
