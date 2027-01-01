@@ -83,7 +83,6 @@ void R_VRDualRestore( void );
 qboolean VR_ReloadBoreDir( vec3_t out );
 qboolean VR_ReloadBoltInPlace( void );
 qboolean VR_TwoHandAim( vec3_t f );
-void R_VRDualWeld( vec3_t c, vec3_t n );	// gl_studio.c
 qboolean VR_DualScaleInfo( vec3_t origin, float *scale );
 float VR_DualMirrorForced( void );	// -1 = like the game, 0 = never, 1 = always
 qboolean VR_DualDebugWanted( void );

@@ -226,7 +226,7 @@ static CVAR_DEFINE_AUTO( vr_rl_recoil, "1", FCVAR_ARCHIVE, "shotgun and rifle re
 static CVAR_DEFINE_AUTO( vr_rl_rail, "1", FCVAR_ARCHIVE, "magazines and rounds slide into the gun with your hand. 0 = they go in at once when they are close" );
 static CVAR_DEFINE_AUTO( vr_rl_rail_width, "4.5", FCVAR_ARCHIVE, "how exactly you have to aim a magazine at its well" );
 static CVAR_DEFINE_AUTO( vr_rl_mag_lift, "3", FCVAR_ARCHIVE, "how far above your left hand the magazine in it is" );
-static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "30", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 1.3)" );
+static CVAR_DEFINE_AUTO( vr_rl_slap_speed, "60", FCVAR_ARCHIVE, "MP5: how hard the locked handle has to be slapped down (times 1.3)" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_lock, "1", FCVAR_ARCHIVE, "MP5: a magazine goes in only with the charging handle locked back" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_notch, "1.8", FCVAR_ARCHIVE, "MP5: how far up you move the pulled handle to catch it in the notch" );
 static CVAR_DEFINE_AUTO( vr_rl_mp5_rot, "30", FCVAR_ARCHIVE, "MP5: how far the locked handle is turned up (degrees)" );
