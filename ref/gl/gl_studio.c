@@ -4634,7 +4634,9 @@ static void R_StudioDrawPoints( void )
 		if( r_vr_capghost )
 		{
 			// the left arm of a dual wield: the only meshes drawn here (the game has drawn the gun)
-			if( R_VRArmMesh( ptricmds ) && !FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
+			// (never the sleeve: whether its mesh is also blanked in the model depends on what ran first)
+			if( R_VRArmMesh( ptricmds ) && VR_ArmTexture( ptexture[pskinref[pmesh->skinref]].name, true )
+				&& !FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
 			{
 				pglPushAttrib( GL_ENABLE_BIT );
 				pglDisable( GL_CLIP_PLANE0 );

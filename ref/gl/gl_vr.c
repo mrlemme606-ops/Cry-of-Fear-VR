@@ -287,7 +287,7 @@ static CVAR_DEFINE_AUTO( vr_ui_key_boost, "1", FCVAR_ARCHIVE, "how solid the UI 
 static CVAR_DEFINE_AUTO( vr_ui_trace, "0", 0, "1 = print which 2D draw step turns the middle of the window into opaque black (to find what draws the black cover)" );
 static CVAR_DEFINE_AUTO( vr_cut_end, "0", 0, "1 = the arm cut never lies behind the ragged end of the model's own arm, so the closed end is always complete (saved per weapon, on for the M16)" );
 static CVAR_DEFINE_AUTO( vr_dual_cuff_cut, "1", FCVAR_ARCHIVE, "1 = the left arm of a dual wield is cut at the end of its glove cuff, fixed to the model (no skin, same in every animation). 0 = the old cut held at the controller" );
-static CVAR_DEFINE_AUTO( vr_dual_cuff, "0", FCVAR_ARCHIVE, "moves the cuff cut of the left arm of a dual wield, in model units: bigger = more arm, negative = into the hand" );
+static CVAR_DEFINE_AUTO( vr_dual_cuff, "-1", FCVAR_ARCHIVE, "moves the cuff cut of the left arm of a dual wield, in model units: bigger = more arm, negative = into the hand" );
 static CVAR_DEFINE_AUTO( vr_cut_follow, "0", FCVAR_ARCHIVE, "1 = the cut of the arm follows the wrist of the weapon model through its animations (shotgun slide, reloading); 0 = fixed to the controller" );
 static CVAR_DEFINE_AUTO( vr_cut_bone, "r_wr", FCVAR_ARCHIVE, "wrist bone of the right hand's weapon model that the arm cut follows (part of the name, separated by +). vr_vm_dump_tex 2 lists the bones" );
 static CVAR_DEFINE_AUTO( vr_lh_cut_bone, "l_wr", FCVAR_ARCHIVE, "wrist bone of the universal left hand that its arm cut follows" );
