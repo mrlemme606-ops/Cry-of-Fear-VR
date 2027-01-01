@@ -1782,6 +1782,57 @@ static void RL_RifleBoltPlace( vec3_t out );
 // ---------------------------------------------------------------------------------------------
 
 // the pose the weapon is drawn at (the entity's angles are stored with the pitch negated)
+/*
+The places you grab for (magazine, slide, grip, gate) are worked out while the weapon is drawn, and used by the next frame before
+it is drawn again. In between you have moved: walking, they trailed behind the gun. So the right hand is noted with them, and at
+the start of a frame they are moved the way the hand has moved since.
+*/
+static qboolean rl_carry_have;
+static vec3_t rl_carry[4];	// right hand: position, forward, left, up
+
+static void RL_CarryNote( void )
+{
+	rl_carry_have = VR_GetHandBasis( 1, rl_carry[0], rl_carry[1], rl_carry[2], rl_carry[3] );
+}
+
+static void RL_CarryOne( vec3_t p, const vec3_t now[4], qboolean point )
+{
+	vec3_t d, local;
+
+	VectorCopy( p, d );
+
+	if( point )
+		VectorSubtract( p, rl_carry[0], d );
+
+	VectorSet( local, DotProduct( d, rl_carry[1] ), DotProduct( d, rl_carry[2] ), DotProduct( d, rl_carry[3] ));
+
+	if( point )
+		VectorCopy( now[0], p );
+	else VectorClear( p );
+
+	VectorMA( p, local[0], now[1], p );
+	VectorMA( p, local[1], now[2], p );
+	VectorMA( p, local[2], now[3], p );
+}
+
+static void RL_CarryWithHand( void )
+{
+	vec3_t now[4];
+
+	if( !rl_carry_have || !VR_GetHandBasis( 1, now[0], now[1], now[2], now[3] ))
+		return;
+
+	RL_CarryOne( rl.gun_org, now, true );
+	RL_CarryOne( rl.gun_fwd, now, false );
+	RL_CarryOne( rl.gun_left, now, false );
+	RL_CarryOne( rl.gun_up, now, false );
+	RL_CarryOne( rl.bore, now, false );
+	RL_CarryOne( rl.zone[RLZ_MAG], now, true );	// (also while the magazine is out and not drawn)
+	RL_CarryOne( rl.zone[RLZ_BOLT], now, true );
+
+	RL_CarryNote();
+}
+
 void VR_ReloadSetGunPose( const vec3_t origin, const vec3_t angles, float scale )
 {
 	vec3_t a, fwd, right, up;
@@ -1798,6 +1849,7 @@ void VR_ReloadSetGunPose( const vec3_t origin, const vec3_t angles, float scale 
 	VectorCopy( up, rl.gun_up );
 	rl.gun_scale = scale;
 	rl.gun_time = gp_cl->time;
+	RL_CarryNote();
 
 	// the barrel: the controller's (or the two hands') direction, unless the weapon is held far off it
 	{
@@ -4660,6 +4712,8 @@ void VR_ReloadTick( void )
 
 		last_time = gp_cl->time;
 	}
+
+	RL_CarryWithHand();
 
 	// what was dropped goes on falling, whatever else happens
 	VR_ItemsUpdate();

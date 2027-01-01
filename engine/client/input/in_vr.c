@@ -2715,6 +2715,8 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 	if( clgame.pmove && in_game )
 	{
 		static double stuck_since, force_until;
+		static float stuck_ang;	// where the stick pointed while it counted as stuck
+		float turned = fabs( anglemod( RAD2DEG( atan2( vr_in_move_side.value, vr_in_move_fwd.value )) - stuck_ang + 180.0f ) - 180.0f );
 		float push = sqrt( fwd * fwd + side * side );
 		float speed = VectorLength( clgame.pmove->velocity );
 
@@ -2722,8 +2724,13 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 		// which is why they stopped working when that exception was added)
 		if( push > 0.6f && speed < 15.0f && !on_ladder && !on_boat )
 		{
-			if( stuck_since == 0.0 )
+			// stuck means pushing one way and not moving. Turning the stick quickly keeps the speed low as well: that is
+			// not stuck, and key walking (8 directions, until you let go) made walking in circles jagged
+			if( stuck_since == 0.0 || turned > 30.0f )
+			{
 				stuck_since = host.realtime;
+				stuck_ang = RAD2DEG( atan2( vr_in_move_side.value, vr_in_move_fwd.value ));
+			}
 			else if( host.realtime - stuck_since > 0.45 )
 				force_until = host.realtime + 2.0;
 		}
@@ -2733,7 +2740,8 @@ void IN_VRAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 		}
 
 		// the stick was let go: the keys are not forced any longer, the next push starts with analog walking again
-		if( push < 0.3f )
+		// the same when the stick is swept round while the keys are forced. Straight back is kept: up and down a ladder
+		if( push < 0.3f || ( turned > 45.0f && turned < 135.0f ))
 			force_until = 0.0;
 
 		if( host.realtime < force_until )
