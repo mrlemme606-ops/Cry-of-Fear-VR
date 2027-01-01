@@ -1233,7 +1233,10 @@ static gl_texture_t *GL_AllocTexture( const char *name, texFlags_t flags )
 		{
 			pglGenTextures( 1, &texnum );
 		}
-		while( texnum >= SKYBOX_BASE_NUM && texnum <= SKYBOX_BASE_NUM + SKYBOX_MAX_SIDES );
+		// (and the numbers Cry of Fear's client takes for itself without asking for them: its texture counter starts at
+		// 2000 again on every map, and would overwrite whatever texture of the engine had got such a number)
+		while(( texnum >= SKYBOX_BASE_NUM && texnum <= SKYBOX_BASE_NUM + SKYBOX_MAX_SIDES )
+			|| ( texnum >= COF_CLIENT_TEX_FIRST && texnum <= COF_CLIENT_TEX_LAST ));
 	}
 	else texnum = tr.skyboxbasenum;
 

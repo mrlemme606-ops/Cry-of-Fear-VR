@@ -84,6 +84,8 @@ void VGL_ShimEndFrame( void );
 
 #define HACKS_RELATED_HLMODS		// some HL-mods works differently under Xash and can't be fixed without some hacks at least at current time
 
+#define COF_CLIENT_TEX_FIRST 2000	// texture names the game's client uses on its own
+#define COF_CLIENT_TEX_LAST 3999
 #define SKYBOX_BASE_NUM 5800 // set skybox base (to let some mods load hi-res skyboxes)
 
 typedef struct gltexture_s

@@ -16,6 +16,7 @@ GNU General Public License for more details.
 // GL API function pointers, if any, reside in this translation unit
 #define APIENTRY_LINKAGE
 #include "gl_local.h"
+#include "gl_vr.h"
 #include "gl_export.h"
 
 #if XASH_GL4ES
@@ -396,6 +397,8 @@ static const char *R_GetConfigName( void )
 static void R_NewMap( void )
 {
 	tr.worldmodel = gp_cl->models[1];
+
+	VR_LogMemory();
 
 	R_ClearDecals(); // clear all level decals
 

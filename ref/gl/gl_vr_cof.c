@@ -1816,3 +1816,17 @@ void VR_CofInitCvars( void )
 	gEngfuncs.Cmd_AddCommand( "vr_light_dump", VR_CofLightDump_f, "list the game's active lights (to tune phone / flashlight / flare / lantern lights)" );
 	gEngfuncs.Cmd_AddCommand( "vr_cof_status", VR_CofStatus_f, "show whether the game's client.dll renderer is being kept in step with the VR eyes" );
 }
+
+// how much of the process's address space is left: this is what runs out in a 32 bit game, not the memory of the PC
+void VR_LogMemory( void )
+{
+#ifdef _WIN32
+	MEMORYSTATUSEX m = { 0 };
+
+	m.dwLength = sizeof( m );
+
+	if( GlobalMemoryStatusEx( &m ))
+		gEngfuncs.Con_Printf( "VR memory at map load: %u MB of %u MB address space free\n",
+			(unsigned)( m.ullAvailVirtual >> 20 ), (unsigned)( m.ullTotalVirtual >> 20 ));
+#endif
+}

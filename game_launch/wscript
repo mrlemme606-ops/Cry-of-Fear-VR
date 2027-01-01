@@ -30,7 +30,15 @@ def build(bld):
 	if bld.env.DEST_OS == 'linux':
 		bld.env.LDFLAGS += ['-Wl,--no-as-needed', '-lm']
 
+	# the game is 32 bit: without this it only gets 2 GB of address space and dies with "out of memory" after some
+	# level changes. With it, 4 GB on 64 bit Windows. It is a property of the .exe, the DLLs follow it
+	linkflags = []
+
+	if bld.env.DEST_OS == 'win32' and bld.env.DEST_CPU in ['x86', 'i386', 'i686']:
+		linkflags = ['/LARGEADDRESSAWARE'] if bld.env.COMPILER_CC == 'msvc' else ['-Wl,--large-address-aware']
+
 	bld.program(source = source,
+		linkflags = linkflags,
 		target   = 'cofvr', # the launcher is cofvr.exe (was xash3d.exe)
 		use      = 'sdk_includes DL USER32 SHELL32 werror yy_thunks',
 		rpath    = bld.env.DEFAULT_RPATH,

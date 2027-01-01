@@ -38,6 +38,11 @@ jobs:
         # Note: the script's code-signing step fails in forks (no signing key).
         # That is expected and does not stop the build.
 
+      - name: Check that cofvr.exe may use 4 GB
+        shell: bash
+        run: |
+          python -c "import glob,struct; p=glob.glob('build/**/cofvr.exe', recursive=True)[0]; d=open(p,'rb').read(); o=struct.unpack_from('<I',d,60)[0]; f=struct.unpack_from('<H',d,o+22)[0]; assert f & 0x20, p + ' is NOT large address aware'; print(p, 'is large address aware')"
+
       - name: Upload build
         uses: actions/upload-artifact@v7
         with:
