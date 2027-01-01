@@ -3891,6 +3891,14 @@ static void VR_UpdateWeaponProfile( void )
 			// the animation list is only ever what a weapon's own file says: the base of every other weapon is "by name"
 			// (shooting and reloading play, drawing and holstering hold still). A stray value here made every weapon
 			// that had no file of its own play its draw and holster animations again
+			// the tilt of the weapon hand's arm cut likewise starts level: these are kept in config.cfg with whatever the last gun
+			// of the previous session had, and guns whose settings do not name them (M16, P345) were then cut at that slant
+			if( vr_tune_vars[i] == &vr_vm_cut_pitch || vr_tune_vars[i] == &vr_vm_cut_yaw )
+			{
+				vr_tune_base[i] = 0.0f;
+				gEngfuncs.Cvar_SetValue( vr_tune_vars[i]->name, 0.0f );
+			}
+
 			if( vr_tune_vars[i] == &vr_anim_mask )
 			{
 				vr_tune_base[i] = 0.0f;
