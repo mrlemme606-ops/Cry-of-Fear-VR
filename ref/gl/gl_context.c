@@ -398,6 +398,7 @@ static void R_NewMap( void )
 {
 	tr.worldmodel = gp_cl->models[1];
 
+	VR_CofFixLeaks();
 	VR_LogMemory();
 
 	R_ClearDecals(); // clear all level decals

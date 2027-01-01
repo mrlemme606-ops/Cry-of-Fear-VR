@@ -6051,6 +6051,20 @@ void VR_FinishFrame( void )
 
 	pglFlush();
 
+	// the headset sets the pace. Vsync of the desktop window would hold every frame back to the monitor's refresh rate
+	{
+		static cvar_t *vsync;
+
+		if( !vsync )
+			vsync = gEngfuncs.pfnGetCvarPointer( "gl_vsync" );
+
+		if( vsync && vsync->value != 0.0f )
+		{
+			gEngfuncs.Cvar_SetValue( "gl_vsync", 0.0f );
+			gEngfuncs.Con_Printf( "VR: gl_vsync is off while the headset is in use\n" );
+		}
+	}
+
 	if( vr_finish.value )
 		pglFinish();
 

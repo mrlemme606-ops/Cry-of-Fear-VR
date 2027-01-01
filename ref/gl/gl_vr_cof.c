@@ -209,6 +209,95 @@ static void COF_Fail( const char *why )
 	cof.ok = false;
 }
 
+/*
+===============
+The client's shader leak
+
+On every map (and every HUD reset) client.dll makes a new Cg context and loads its water shaders into it. It never destroys a
+context or a program (and compiles each one twice), so all of them stay until the game runs out of address space. Only the water
+object holds these programs, and it fetches new ones right after the new context is made: so the previous context can go. Its
+import of cgCreateContext is pointed at a function here that does that. Nothing on disk is changed.
+===============
+*/
+#define COF_FN_MAPRESET		0x1006FE00u	// makes the new context and loads the water again
+#define COF_CG_MANAGER		0x10545050u	// its first member is the context
+
+typedef void *(__cdecl *cof_cgcreate_t)( void );
+typedef void (__cdecl *cof_cgdestroy_t)( void * );
+
+static cof_cgcreate_t cof_cg_create;
+static cof_cgdestroy_t cof_cg_destroy;
+static void *cof_cg_context;	// the one the client uses now
+
+static void *__cdecl COF_CgCreateContext( void )
+{
+	void *old = cof_cg_context;
+
+	cof_cg_context = cof_cg_create();
+
+	if( old && old != cof_cg_context )
+	{
+		cof_cg_destroy( old );
+		gEngfuncs.Con_Reportf( "VR: freed the shaders of the previous map\n" );
+	}
+
+	return cof_cg_context;
+}
+
+void VR_CofFixLeaks( void )
+{
+	static const unsigned manager_vars[] = { COF_CG_MANAGER };
+	HMODULE client = GetModuleHandleA( "client.dll" );
+	HMODULE cg = GetModuleHandleA( "cg.dll" );
+	const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)client;
+	const IMAGE_NT_HEADERS *nt;
+	const IMAGE_IMPORT_DESCRIPTOR *imp;
+	uintptr_t base = (uintptr_t)client;
+	FARPROC create, destroy;
+	DWORD rva, protect;
+
+	if( !client || !cg || !COF_Readable( dos, sizeof( *dos ), false ) || dos->e_magic != IMAGE_DOS_SIGNATURE )
+		return;
+
+	create = GetProcAddress( cg, "cgCreateContext" );
+	destroy = GetProcAddress( cg, "cgDestroyContext" );
+	nt = (const IMAGE_NT_HEADERS *)( base + dos->e_lfanew );
+
+	if( !create || !destroy || !COF_Readable( nt, sizeof( *nt ), false ) || nt->Signature != IMAGE_NT_SIGNATURE )
+		return;
+
+	// only for the client.dll this was read from
+	if( !COF_CodeRefs( base, COF_FN_MAPRESET, 0x1900, manager_vars, 1 ))
+		return;
+
+	rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+
+	for( imp = (const IMAGE_IMPORT_DESCRIPTOR *)( base + rva ); rva && imp->Name; imp++ )
+	{
+		IMAGE_THUNK_DATA *thunk = (IMAGE_THUNK_DATA *)( base + imp->FirstThunk );
+
+		for( ; thunk->u1.Function; thunk++ )
+		{
+			void *const *context = (void *const *)( base + COF_RVA( COF_CG_MANAGER ));
+
+			if( (uintptr_t)thunk->u1.Function != (uintptr_t)create )
+				continue;	// (also once it is ours)
+
+			if( !VirtualProtect( &thunk->u1.Function, sizeof( thunk->u1.Function ), PAGE_READWRITE, &protect ))
+				return;
+
+			// a freshly loaded client: take over the context it may have made already
+			cof_cg_create = (cof_cgcreate_t)create;
+			cof_cg_destroy = (cof_cgdestroy_t)destroy;
+			cof_cg_context = COF_Readable( context, sizeof( *context ), false ) ? *context : NULL;
+			thunk->u1.Function = (uintptr_t)COF_CgCreateContext;
+			VirtualProtect( &thunk->u1.Function, sizeof( thunk->u1.Function ), protect, &protect );
+			gEngfuncs.Con_Printf( "VR: the client's shader leak is closed\n" );
+			return;
+		}
+	}
+}
+
 static void COF_Resolve( void )
 {
 	HMODULE h = GetModuleHandleA( "client.dll" );
@@ -1024,6 +1113,7 @@ void VR_CofBeforePass( const void *frustum_planes, const float *eyeorigin, const
 void VR_CofEndFrame( void ) { }
 void VR_CofAfterPass( void ) { }
 void VR_CofWaterParams( void ) { }
+void VR_CofFixLeaks( void ) { }
 void VR_CofScreenBegin( void ) { }
 void VR_CofScreenEnd( void ) { }
 void VR_CofSetHandLight( qboolean valid, qboolean omni, qboolean phone, const float *start, const float *dir, const float *spot ) { }
