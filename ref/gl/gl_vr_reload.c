@@ -1792,7 +1792,7 @@ static vec3_t rl_carry[4];	// right hand: position, forward, left, up
 
 static void RL_CarryNote( void )
 {
-	rl_carry_have = VR_GetHandBasis( 1, rl_carry[0], rl_carry[1], rl_carry[2], rl_carry[3] );
+	rl_carry_have = VR_GetWeaponHand( rl_carry[0], rl_carry[1], rl_carry[2], rl_carry[3] );
 }
 
 static void RL_CarryOne( vec3_t p, const vec3_t now[4], qboolean point )
@@ -1819,7 +1819,7 @@ static void RL_CarryWithHand( void )
 {
 	vec3_t now[4];
 
-	if( !rl_carry_have || !VR_GetHandBasis( 1, now[0], now[1], now[2], now[3] ))
+	if( !rl_carry_have || !VR_GetWeaponHand( now[0], now[1], now[2], now[3] ))
 		return;
 
 	RL_CarryOne( rl.gun_org, now, true );
@@ -4728,7 +4728,7 @@ void VR_ReloadTick( void )
 	RL_UpdateTuning();
 
 	// the weapon has to have been drawn very recently, otherwise it is not in your hand (dead, holstered, menu)
-	gun_ok = ( gp_cl->time - rl.gun_time ) < 0.5;
+	gun_ok = ( gp_cl->time - rl.gun_time ) < 0.5 && !VR_HolsterHidesWeapon();
 
 	// a dual wield has a weapon in the left hand: that hand cannot grip the gun in the right one, or reload it by hand
 	{

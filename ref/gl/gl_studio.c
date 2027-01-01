@@ -6550,12 +6550,14 @@ static void R_VRDrawHolsters( void )
 	float scale = 1.0f;
 	int i;
 
-	for( i = 0; i < 3; i++ )
+	for( i = 0; i < 10; i++ )
 	{
 		if( VR_HolsterDraw( i, origin, angles, &scale, name, sizeof( name )))
 			R_VRDrawModelAt( name, origin, angles, scale );
 	}
 }
+
+static qboolean r_vr_right_empty;	// this draw is the empty right hand
 
 static void R_VRDrawLeftHand( void )
 {
@@ -6578,8 +6580,11 @@ static void R_VRDrawLeftHand( void )
 	if( VR_ClimbHide())
 		return;
 
+	if( r_vr_right_empty )
+		mod = gEngfuncs.Mod_ForName( VR_LeftHandModel(), false, true );
+
 	// the manual reload system may want something else than the idle hand
-	if( VR_ReloadLeftDraw( &rld ))
+	if( !r_vr_right_empty && VR_ReloadLeftDraw( &rld ))
 	{
 		if( rld.hide )
 			return;
@@ -6596,7 +6601,7 @@ static void R_VRDrawLeftHand( void )
 	}
 
 	// a free left hand that can punch is the right fist model, mirrored
-	if( !from_weapon && VR_LeftFistWanted( ))
+	if( !r_vr_right_empty && !from_weapon && VR_LeftFistWanted( ))
 	{
 		model_t *fm = gEngfuncs.Mod_ForName( VR_EmptyHandName(), false, true );
 		vec3_t fa[3];
@@ -6616,7 +6621,12 @@ static void R_VRDrawLeftHand( void )
 		}
 	}
 
-	if( lfist )
+	if( r_vr_right_empty )
+	{
+		if( !VR_RightEmptyBegin( origin, angles, r_vr_lfist_axes ))
+			return;
+	}
+	else if( lfist )
 	{
 		// mod, origin and angles are set above
 	}
@@ -6636,13 +6646,13 @@ static void R_VRDrawLeftHand( void )
 		mod = gEngfuncs.Mod_ForName( VR_LeftHandModel(), false, true );
 	}
 
-	if( !mod || mod->type != mod_studio )
+	if( !mod || mod->type != mod_studio
+		|| !( hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod )) || hdr->numseq <= 0 )
+	{
+		if( r_vr_right_empty )
+			VR_RightEmptyEnd();
 		return;
-
-	hdr = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, mod );
-
-	if( !hdr || hdr->numseq <= 0 )
-		return;
+	}
 
 	if( lfist )
 	{
@@ -6707,9 +6717,10 @@ static void R_VRDrawLeftHand( void )
 	RI.currentmodel = mod;
 	tr.blend = 1.0f;
 
-	VR_NoteLeftDraw( lfist ? 1 : ( from_weapon ? 2 : 0 ));
+	if( !r_vr_right_empty )
+		VR_NoteLeftDraw( lfist ? 1 : ( from_weapon ? 2 : 0 ));
 	tr.fFlipViewModel = lfist;	// a mirrored weapon (the flare) must not mirror the left hand too. The fist is mirrored on purpose
-	r_vr_lfist = lfist;
+	r_vr_lfist = lfist || r_vr_right_empty;	// drawn from its axes, mirrored
 
 	if( lh_axes_on && !lfist )
 	{
@@ -6734,6 +6745,9 @@ static void R_VRDrawLeftHand( void )
 	// the clip plane may have been left on by the last arm mesh
 	pglDisable( GL_CLIP_PLANE0 );
 	r_vr_lscale = 0.0f;
+
+	if( r_vr_right_empty )
+		VR_RightEmptyEnd();
 
 	RI.currententity = saved_ent;
 	RI.currentmodel = saved_model;
@@ -7076,6 +7090,13 @@ void R_DrawViewModel( void )
 
 		VR_DrawScopeLens();
 		R_VRDrawLeftHand();
+
+		if( VR_HolsterRightEmpty( ))
+		{
+			r_vr_right_empty = true;
+			R_VRDrawLeftHand();
+			r_vr_right_empty = false;
+		}
 		R_VRDrawItems();
 		R_VRDrawHolsters();
 		R_VRDrawCasings();

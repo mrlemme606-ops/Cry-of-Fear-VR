@@ -319,6 +319,13 @@ static CVAR_DEFINE_AUTO( vr_debug, "0", 0, "print VR diagnostics about once a se
 static float vr_cam_min[6], vr_cam_max[6];
 static qboolean vr_cam_have;
 
+typedef struct
+{
+	qboolean	valid;
+	vec3_t		pos, fwd, left, up;
+	float		origin_t[3], dir_t[3];
+} vr_hand_t;
+
 static struct
 {
 	pfnVR_GetGenericInterface	get_interface;
@@ -377,12 +384,7 @@ static struct
 	int		cur_eye;
 
 	// controllers in game space, plus the pointing ray in tracking space (for the UI laser)
-	struct
-	{
-		qboolean	valid;
-		vec3_t		pos, fwd, left, up;
-		float		origin_t[3], dir_t[3];
-	} hand[2];		// 0 = left, 1 = right
+	vr_hand_t hand[2];		// 0 = left, 1 = right
 
 	qboolean	ui_hit;
 	float		ui_dist;	// meters
@@ -1340,7 +1342,7 @@ static qboolean VR_TwoHandBasis( vec3_t f, vec3_t l, vec3_t u )
 	vec3_t d;
 	float len;
 
-	if( !VR_ReloadTwoHandAim() || !vr.hand[0].valid || !vr.hand[1].valid )
+	if( VR_HolsterSupport() || !VR_ReloadTwoHandAim() || !vr.hand[0].valid || !vr.hand[1].valid )
 		return false;
 
 	VectorSubtract( vr.hand[0].pos, vr.hand[1].pos, d );
@@ -1394,7 +1396,33 @@ void VR_SetKickPass( qboolean on )
 	vr_kick_pass = on;
 }
 
+static qboolean VR_ViewModelPoseFromHand( vec3_t origin, vec3_t angles );
+
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
+{
+	vec3_t p, f, l, u;
+	qboolean ok;
+
+	if( !VR_HolsterSupport() || !VR_GetWeaponHand( p, f, l, u ))
+		return VR_ViewModelPoseFromHand( origin, angles );
+
+	// held by the left hand alone: the weapon goes where the right hand would be if it had moved with it
+	{
+		vr_hand_t real = vr.hand[1];
+
+		VectorCopy( p, vr.hand[1].pos );
+		VectorCopy( f, vr.hand[1].fwd );
+		VectorCopy( l, vr.hand[1].left );
+		VectorCopy( u, vr.hand[1].up );
+		vr.hand[1].valid = true;
+		ok = VR_ViewModelPoseFromHand( origin, angles );
+		vr.hand[1] = real;
+	}
+
+	return ok;
+}
+
+static qboolean VR_ViewModelPoseFromHand( vec3_t origin, vec3_t angles )
 {
 	float xy, pitch, yaw, roll;
 	float gx, gy, gz, rp, ry, rr;
@@ -2294,6 +2322,10 @@ qboolean VR_ViewModelBoneHidden( const char *bonename )
 		return VR_ListMatches( vr_dual_hide_bones.string, bonename, false );
 	}
 
+	// the right hand let go of the weapon: its arm is not on it
+	if( !vr_left_pass && VR_HolsterSupport() && !Q_strnicmp( bonename, "r_", 2 ))
+		return true;
+
 	// the mirrored fist: the same parts are hidden as on the right fist (its other arm)
 	if( vr_lfist_pass )
 		return VR_ListMatches( vr_vm_hide_bones.string, bonename, false );
@@ -2457,7 +2489,7 @@ qboolean VR_GetLeftHandPoseAxes( vec3_t origin, vec3_t angles, const float *ofs,
 		return false;
 
 	// dual wielding: the left hand holds its own weapon, the universal hand would sit on top of it
-	if( vr_dual.value )
+	if( vr_dual.value && !VR_HolsterHidesDual( ))
 	{
 		char dualmodel[64];
 
@@ -2556,6 +2588,43 @@ qboolean VR_GetLeftHandPoseOfs( vec3_t origin, vec3_t angles, const float *ofs )
 	vec3_t axes[3];
 
 	return VR_GetLeftHandPoseAxes( origin, angles, ofs, axes );
+}
+
+// the left hand model as a right hand: the same grip and turn numbers, mirrored. The left controller is stood in for by the
+// mirrored right one meanwhile, so that the arm is cut where it belongs
+static vr_hand_t vr_right_saved;
+
+qboolean VR_RightEmptyBegin( vec3_t origin, vec3_t angles, vec3_t axes[3] )
+{
+	const vr_hand_t *h = &vr.hand[1];
+	vec3_t q, right;
+	float pitch, yaw, roll;
+
+	if( !vr_lhand.value || !vr.in_eye_pass || !h->valid )
+		return false;
+
+	pitch = RAD2DEG( atan2( -h->fwd[2], sqrt( h->fwd[0] * h->fwd[0] + h->fwd[1] * h->fwd[1] )));
+	yaw = RAD2DEG( atan2( h->fwd[1], h->fwd[0] ));
+	roll = RAD2DEG( atan2( h->left[2], h->up[2] ));
+	VectorSet( q, pitch + vr_lh_pitch.value, yaw - vr_lh_yaw.value,
+		( vr_lh_flip_roll.value ? -roll : roll ) - vr_lh_roll.value );
+	AngleVectors( q, axes[0], right, axes[2] );
+	VectorNegate( right, axes[1] );
+
+	VectorMA( h->pos, -vr_lh_grip_x.value, h->fwd, origin );
+	VectorMA( origin, vr_lh_grip_y.value, h->left, origin );
+	VectorMA( origin, -vr_lh_grip_z.value, h->up, origin );
+	VectorSet( angles, -q[PITCH], q[YAW], q[ROLL] );
+
+	vr_right_saved = vr.hand[0];
+	vr.hand[0] = *h;
+	VectorNegate( h->left, vr.hand[0].left );
+	return true;
+}
+
+void VR_RightEmptyEnd( void )
+{
+	vr.hand[0] = vr_right_saved;
 }
 
 qboolean VR_GetLeftHandPose( vec3_t origin, vec3_t angles )
@@ -3591,7 +3660,7 @@ void VR_DrawDualWeapon( void )
 	static double reload_at;
 	double now = gp_host ? gp_host->realtime : 0.0;
 
-	if( !vr_dual.value || !vr.in_eye_pass )
+	if( !vr_dual.value || !vr.in_eye_pass || VR_HolsterHidesDual( ))
 		return;
 
 	if( !VR_CofDualModel( model, sizeof( model )))

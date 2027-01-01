@@ -127,6 +127,7 @@ static CVAR_DEFINE_AUTO( vr_in_hit_ok, "0", 0, "(internal) the hand ray hits the
 static CVAR_DEFINE_AUTO( vr_bullet_holes, "0", FCVAR_ARCHIVE, "1 = a bullet hole appears where the hand ray hits when you fire a gun (to see where you aim)" );
 static CVAR_DEFINE_AUTO( vr_in_mask, "0", 0, "(internal) buttons the reload system keeps away from the game" );
 static CVAR_DEFINE_AUTO( vr_in_mask2, "0", 0, "(internal) buttons the holster system keeps away from the game" );
+static CVAR_DEFINE_AUTO( vr_in_inv, "", 0, "(internal) the weapons in the six inventory slots, comma separated" );
 static CVAR_DEFINE_AUTO( vr_in_wname, "", 0, "(internal) class name of the weapon the player holds (empty = none)" );
 static CVAR_DEFINE_AUTO( vr_in_lhand_valid, "0", 0, "(internal) the left hand is tracked, and where it points is published" );
 static CVAR_DEFINE_AUTO( vr_left_use, "1", FCVAR_ARCHIVE, "1 = the left grip uses things (doors, items) like the right one, when it is not busy holding a weapon or a holster" );
@@ -715,6 +716,35 @@ static void IN_VRInvDump_f( void )
 	}
 }
 
+// tell the renderer (the holsters) which weapons are carried: "glock,,mobile,,," (inventoryitems/weapons/weapon_glock.txt)
+static void IN_VRPublishInventory( void )
+{
+	const byte *player;
+	char list[256] = "";
+
+	if( sv.state != ss_active || !svgame.edicts || !( player = (const byte *)svgame.edicts[1].pvPrivateData ))
+		return;
+
+	for( int k = 1; k <= 6; k++ )
+	{
+		int off = *(const int *)( player + 4 * ( 2175 + k ));
+		const char *p = off ? Q_stristr( SV_GetString( off ), "weapon_" ) : NULL;
+		char name[32] = "";
+
+		if( p )
+		{
+			Q_strncpy( name, p + 7, sizeof( name ));
+			name[strcspn( name, "./\\" )] = 0;
+		}
+
+		Q_strncat( list, name, sizeof( list ));
+		Q_strncat( list, ",", sizeof( list ));
+	}
+
+	if( Q_strcmp( list, vr_in_inv.string ))
+		Cvar_DirectSet( &vr_in_inv, list );
+}
+
 // vr_dualwield <weapon> <weapon>: the game's own dual wield (inventorydualwield <slot> <slot>, slots of the inventory), asked by weapon name:
 // the right hand's weapon first. The holster system uses this when a weapon is gripped in each hand
 static void IN_VRDualWield_f( void )
@@ -829,6 +859,8 @@ static void IN_VRWeaponTick( void )
 			Cvar_DirectSet( &vr_in_wname, cn );
 		}
 	}
+
+	IN_VRPublishInventory();
 
 	if( vr_cur_weapon < 0 )
 		return;
@@ -1334,6 +1366,7 @@ void IN_VRInit( void )
 	Cvar_RegisterVariable( &vr_in_mask );
 	Cvar_RegisterVariable( &vr_in_mask2 );
 	Cvar_RegisterVariable( &vr_in_wname );
+	Cvar_RegisterVariable( &vr_in_inv );
 	Cvar_RegisterVariable( &vr_in_lhand_valid );
 	Cvar_RegisterVariable( &vr_left_use );
 	Cvar_RegisterVariable( &vr_lgrip_migrated );
