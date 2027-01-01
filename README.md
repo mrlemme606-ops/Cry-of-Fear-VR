@@ -33,7 +33,7 @@ Basic controls:
 | Crouch | Physically crouch, or press the right thumbstick down |
 | Interact | Point with your right controller and press grip |
 | Recenter | Click both thumbsticks at the same time |
-| Reload | B |
+| Eject Magazine | B |
 | Menu | Y |
 | Inventory | X |
 | Hotkey Selector | Right Joystick up |
