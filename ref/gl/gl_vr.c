@@ -5544,7 +5544,7 @@ static void VR_DrawHands( void )
 	float proj[16], view[16];
 	int saved_tmu, unit, h;
 
-	if( !vr_draw_hands.value || ( !vr_draw_axes.value && !vr_draw_laser.value && !VR_GripDebug( ) && !VR_HitboxDebug( )) || ( !vr.hand[0].valid && !vr.hand[1].valid ))
+	if( !vr_draw_hands.value || ( !vr_draw_axes.value && !vr_draw_laser.value && !VR_GripDebug( ) && !VR_HitboxDebug( ) && !VR_HolsterDebug( )) || ( !vr.hand[0].valid && !vr.hand[1].valid ))
 		return;
 
 	Matrix4x4_ToArrayFloatGL( RI.projectionMatrix, proj );
@@ -5649,6 +5649,7 @@ static void VR_DrawHands( void )
 	pglEnd();
 
 	VR_DrawGripSphere();
+	VR_HolsterDrawDebug();
 	VR_DrawMeleeDebug();
 
 	pglMatrixMode( GL_MODELVIEW );

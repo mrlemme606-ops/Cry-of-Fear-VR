@@ -21,6 +21,7 @@ the Free Software Foundation, either version 3 of the License, or
 #define VRH_USE_FN	128		// CBaseEntity::m_pfnUse, in bytes
 #define VRH_USE_SLOT	58		// CBaseEntity::Use in the object's table of functions
 #define VRH_HL_USE	0xE2E0		// where that is in the hl.dll this was read from
+#define VRH_PRESSED	8880		// CBasePlayer::m_afButtonPressed, in bytes
 
 static struct { void **field; void *fn; } vrh_saved[VRH_MAX];
 static int vrh_nsaved;
@@ -101,8 +102,50 @@ static void SV_VRHandPickup_f( void )
 	player = SV_EdictNum( 1 );
 	e = SV_EdictNum( i );
 
-	if( VRH_IsWorldWeapon( e ) && VectorDistance( e->v.origin, player->v.origin ) < 160.0f )
+	if( !VRH_IsWorldWeapon( e ) || !player->pvPrivateData || VectorDistance( e->v.origin, player->v.origin ) >= 160.0f )
+		return;
+
+	// the game only lets you take a weapon in the frame you pressed "use": so it is pressed for this one call
+	if( VRH_KnownObject( e ))
+	{
+		int *pressed = (int *)((byte *)player->pvPrivateData + VRH_PRESSED );
+		int saved = *pressed;
+
+		*pressed |= IN_USE;
 		svgame.dllFuncs.pfnUse( e, player );
+		*pressed = saved;
+	}
+	else svgame.dllFuncs.pfnUse( e, player );
+}
+
+// vr_hand_pull <entity> <x y z> <seconds>: throw a weapon on the floor so that it is at that place after that time
+static void SV_VRHandPull_f( void )
+{
+	int i = Q_atoi( Cmd_Argv( 1 ));
+	float t = bound( 0.1f, Q_atof( Cmd_Argv( 5 )), 1.0f );
+	edict_t *e;
+
+	if( Cmd_Argc() != 6 || sv.state != ss_active || i <= svs.maxclients || i >= svgame.numEntities )
+		return;
+
+	e = SV_EdictNum( i );
+
+	if( !VRH_IsWorldWeapon( e ) || VectorDistance( e->v.origin, SV_EdictNum( 1 )->v.origin ) > 500.0f )
+		return;
+
+	for( int k = 0; k < 3; k++ )
+		e->v.velocity[k] = ( Q_atof( Cmd_Argv( 2 + k )) - e->v.origin[k] ) / t;
+
+	e->v.velocity[2] += 0.5f * sv_gravity.value * t;
+
+	// off the floor, without turning: it flies as it lay
+	if( FBitSet( e->v.flags, FL_ONGROUND ))
+		e->v.origin[2] += 2.0f;
+
+	ClearBits( e->v.flags, FL_ONGROUND );
+	VectorClear( e->v.avelocity );
+	e->v.movetype = MOVETYPE_TOSS;
+	SV_LinkEdict( e, false );
 }
 
 // vr_hand_drop <inventory slot> <weapon> <x y z> <vx vy vz> <yaw>
@@ -134,8 +177,8 @@ static void SV_VRHandDrop_f( void )
 void SV_VRHandsFrame( void )
 {
 	static qboolean registered;
-	static char last[512];
-	char list[512] = "";
+	static char last[768];
+	char list[768] = "";
 	edict_t *player;
 	int n = 0;
 
@@ -143,6 +186,7 @@ void SV_VRHandsFrame( void )
 	{
 		Cmd_AddCommand( "vr_hand_pickup", SV_VRHandPickup_f, "(internal) pick up a weapon by hand" );
 		Cmd_AddCommand( "vr_hand_drop", SV_VRHandDrop_f, "(internal) drop a weapon from the hand" );
+		Cmd_AddCommand( "vr_hand_pull", SV_VRHandPull_f, "(internal) pull a weapon to the hand" );
 		Cvar_Get( "vr_in_pickups", "", 0, "(internal) weapons lying near the player" );
 		registered = true;
 	}
@@ -174,7 +218,7 @@ void SV_VRHandsFrame( void )
 			vrh_drop.until = 0.0;
 		}
 
-		if( n < 8 && VectorDistance( e->v.origin, player->v.origin ) < 160.0f )
+		if( n < 12 && VectorDistance( e->v.origin, player->v.origin ) < 450.0f )
 		{
 			Q_snprintf( one, sizeof( one ), "%d %s %.1f %.1f %.1f;", i, SV_GetString( e->v.classname ) + 7,
 				e->v.origin[0], e->v.origin[1], e->v.origin[2] );

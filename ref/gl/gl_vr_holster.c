@@ -32,6 +32,8 @@ static CVAR_DEFINE_AUTO( vr_holster, "0", FCVAR_ARCHIVE, "1 = hold weapons with 
 static CVAR_DEFINE_AUTO( vr_hs_radius, "11", FCVAR_ARCHIVE, "how close a hand has to be to a holster to take its weapon (units)" );
 static CVAR_DEFINE_AUTO( vr_hs_scale, "1", FCVAR_ARCHIVE, "size of the weapons in the holsters" );
 static CVAR_DEFINE_AUTO( vr_hs_follow, "35", FCVAR_ARCHIVE, "how far (degrees) you can turn your head before the holsters follow (the body does not turn with the head)" );
+static CVAR_DEFINE_AUTO( vr_hs_show, "0", 0, "1 = show the holsters on your body: green = holds a weapon, orange = empty, with their numbers of lines 1 to 3" );
+static CVAR_DEFINE_AUTO( vr_hs_pull, "1", FCVAR_ARCHIVE, "1 = aim at a weapon on the floor, hold grip and flick your wrist toward you: it flies to the hand" );
 static CVAR_DEFINE_AUTO( vr_hs_item1, "", FCVAR_ARCHIVE, "(saved) what is in holster 1" );
 static CVAR_DEFINE_AUTO( vr_hs_item2, "", FCVAR_ARCHIVE, "(saved) what is in holster 2" );
 static CVAR_DEFINE_AUTO( vr_hs_item3, "", FCVAR_ARCHIVE, "(saved) what is in holster 3" );
@@ -68,7 +70,13 @@ static struct
 	char		hand[2][HS_NAME];	// 0 left, 1 right
 	char		dropping[HS_NAME];	// asked the game to drop this, waiting to see it leave the inventory
 	int		dropping_count;
-	double		drop_check, apply_at;
+	double		drop_check;
+	struct { char name[HS_NAME]; int count; double until; } taking[2];	// asked the game to pick this up
+	int		hover[2];
+	int		aim[2];			// weapon on the floor this hand is pointing at with grip held
+	int		pull[2];		// ... and the one flying to it
+	double		pull_end[2], pull_next[2];
+	vec3_t		prevfwd[2], prevhead, headvel;
 	char		wname[HS_NAME];		// what the game holds
 	qboolean	started, split;		// split: the game's dual wield is still on but we only hold one of it
 	qboolean	support;		// a two handed weapon held by the left hand alone
@@ -221,12 +229,36 @@ static void HS_Apply( void )
 	hs.split = false;
 }
 
+static void HS_Sound( qboolean holster )
+{
+	gEngfuncs.Cbuf_AddText( HS_Fmt( "vr_playseg \"weapons/sleeve_generic%d.wav\" 0 0\n", holster ? 3 : 2 ));
+}
+
+// a holster is only full if the weapon it names is really carried
+static qboolean HS_Full( int i )
+{
+	return HS_Slot( hs_holster[i], 0 ) != 0;
+}
+
+// no more places may name a weapon than you carry of it
+static void HS_Dedupe( const char *name )
+{
+	int have = 0, used = !Q_stricmp( hs.hand[0], name ) + !Q_stricmp( hs.hand[1], name );
+
+	for( int k = 0; k < HS_INV; k++ )
+		have += !Q_stricmp( hs.inv[k], name );
+
+	for( int i = 0; i < HS_SLOTS; i++ )
+		if( !Q_stricmp( hs_holster[i], name ) && ++used > have )
+			HS_Store( i, "" );
+}
+
 // into the first free holster. With none free it simply stays in the inventory
 static void HS_PutAway( const char *name )
 {
 	for( int i = 0; i < HS_SLOTS; i++ )
 	{
-		if( !hs_holster[i][0] )
+		if( !HS_Full( i ))
 		{
 			HS_Store( i, name );
 			gEngfuncs.Con_Printf( "VR holster: %s went back to holster %d\n", name, i + 1 );
@@ -296,6 +328,62 @@ static int HS_Pickup( const char *list, const vec3_t at, char *name )
 	return found;
 }
 
+// the weapon on the floor a hand points at (ent 0), or where the given one is now
+static int HS_Floor( const char *list, int ent, const vec3_t from, const vec3_t dir, vec3_t at, char *name )
+{
+	float best = 0.965f;	// about 15 degrees
+	int found = 0;
+
+	while( *list )
+	{
+		char n[HS_NAME];
+		vec3_t p, d;
+		float len, dot;
+		int e, used = 0;
+
+		if( sscanf( list, "%d %31s %f %f %f;%n", &e, n, &p[0], &p[1], &p[2], &used ) < 5 || !used )
+			break;
+
+		list += used;
+
+		if( ent )
+		{
+			if( e != ent )
+				continue;
+
+			VectorCopy( p, at );
+			Q_strncpy( name, n, HS_NAME );
+			return e;
+		}
+
+		VectorSubtract( p, from, d );
+		len = VectorLength( d );
+
+		if( len < 22.0f || len > 380.0f )
+			continue;
+
+		dot = DotProduct( d, dir ) / len;
+
+		if( dot > best )
+		{
+			best = dot;
+			found = e;
+			VectorCopy( p, at );
+			Q_strncpy( name, n, HS_NAME );
+		}
+	}
+
+	return found;
+}
+
+static void HS_Take( int h, int ent, const char *name )
+{
+	Q_strncpy( hs.taking[h].name, name, HS_NAME );
+	hs.taking[h].count = HS_Count( name );
+	hs.taking[h].until = gp_host->realtime + 0.8;
+	HS_Send( HS_Fmt( "vr_hand_pickup %d", ent ));
+}
+
 void VR_HolsterTick( void )
 {
 	static cvar_t *cv_buttons, *cv_wname, *cv_inv, *cv_pickups;
@@ -337,7 +425,9 @@ void VR_HolsterTick( void )
 
 		hs.hand[0][0] = hs.hand[1][0] = 0;
 		hs.dropping[0] = 0;
-		hs.apply_at = 0.0;
+		memset( hs.taking, 0, sizeof( hs.taking ));
+		hs.aim[0] = hs.aim[1] = hs.pull[0] = hs.pull[1] = 0;
+		hs.hover[0] = hs.hover[1] = -1;
 		hs.started = hs.split = hs.support = false;
 		hs.body_valid = false;
 		hs.world = gp_cl->models[1];
@@ -402,7 +492,7 @@ void VR_HolsterTick( void )
 		{
 			if( !Q_stricmp( hs_holster[i], wname ))
 				stored = i;
-			if( !hs_holster[i][0] )
+			if( !HS_Full( i ))
 				free_ = i;
 		}
 
@@ -442,11 +532,45 @@ void VR_HolsterTick( void )
 		hs.dropping[0] = 0;
 	}
 
-	if( hs.apply_at != 0.0 && gp_host->realtime >= hs.apply_at )
+	// did a pickup arrive?
+	for( int h = 0; h < 2; h++ )
 	{
-		hs.apply_at = 0.0;
-		HS_Apply();
+		char name[HS_NAME];
+
+		if( !hs.taking[h].name[0] )
+			continue;
+
+		Q_strncpy( name, hs.taking[h].name, HS_NAME );
+
+		if( HS_Count( name ) > hs.taking[h].count )
+		{
+			hs.taking[h].name[0] = 0;
+
+			if(( buttons & ( 1 << ( h ? HSB_RGRIP : HSB_LGRIP ))) && !hs.hand[h][0] )
+			{
+				Q_strncpy( hs.hand[h], name, HS_NAME );
+				HS_Apply();
+				HS_Sound( false );
+			}
+			else HS_PutAway( name );
+
+			HS_Dedupe( name );
+		}
+		else if( gp_host->realtime > hs.taking[h].until )
+		{
+			hs.taking[h].name[0] = 0;
+			gEngfuncs.Con_Printf( "VR holster: the game did not let the %s be picked up (six inventory slots full?)\n", name );
+		}
 	}
+
+	// the head's own movement does not count as a flick
+	if( dt > 0.0f )
+	{
+		VectorSubtract( hs.head, hs.prevhead, hs.headvel );
+		VectorScale( hs.headvel, 1.0f / dt, hs.headvel );
+	}
+
+	VectorCopy( hs.head, hs.prevhead );
 
 	// used up, dropped or taken away by the game
 	for( int h = 0; h < 2; h++ )
@@ -467,7 +591,7 @@ void VR_HolsterTick( void )
 		{
 			vec3_t p, an, d;
 
-			if(( hs.hand[h][0] != 0 ) == ( hs_holster[i][0] != 0 ))
+			if(( hs.hand[h][0] != 0 ) == HS_Full( i ))
 				continue;
 
 			HS_SlotPose( i + 1, p, an );
@@ -503,6 +627,7 @@ void VR_HolsterTick( void )
 				HS_Store( hover[h], hs.hand[h] );
 				hs.hand[h][0] = 0;
 				HS_Haptic( h, 2000.0f );
+				HS_Sound( true );
 
 				// one of two: back to the game's single weapon
 				if( VR_CofDualRaw( ))
@@ -551,16 +676,88 @@ void VR_HolsterTick( void )
 				Q_strncpy( hs.hand[h], hs_holster[hover[h]], HS_NAME );
 				HS_Store( hover[h], "" );
 				HS_Haptic( h, 2000.0f );
+				HS_Sound( false );
 				HS_Apply();
 			}
 			else if(( ent = HS_Pickup( cv_pickups->string, pos[h], found )) != 0 )
 			{
 				// off the floor, by the game's own pickup
-				Q_strncpy( hs.hand[h], found, HS_NAME );
-				HS_Send( HS_Fmt( "vr_hand_pickup %d", ent ));
-				hs.apply_at = gp_host->realtime + 0.3;
+				HS_Take( h, ent, found );
+				HS_Haptic( h, 2000.0f );
+				hs.pull[h] = 0;
+			}
+			else if( vr_hs_pull.value )
+			{
+				vec3_t at;
+
+				if(( hs.aim[h] = HS_Floor( cv_pickups->string, 0, pos[h], f[h], at, found )) != 0 )
+					HS_Haptic( h, 900.0f );
+			}
+		}
+	}
+
+	for( int h = 0; h < 2; h++ )
+	{
+		qboolean grip = ( buttons & ( 1 << ( h ? HSB_RGRIP : HSB_LGRIP ))) != 0;
+		char name[HS_NAME];
+		vec3_t at, rel, in;
+
+		// a buzz the moment a hand is at a holster that would take or give
+		if( hover[h] >= 0 && hs.hover[h] != hover[h] && !hs.taking[h].name[0] )
+			HS_Haptic( h, 1200.0f );
+
+		hs.hover[h] = hover[h];
+
+		if( !have[h] )
+			continue;
+
+		if( !grip || hs.hand[h][0] )
+			hs.aim[h] = 0;
+
+		// the flick: the hand jerks toward you, or the wrist snaps up
+		if( hs.aim[h] && dt > 0.0f )
+		{
+			VectorSubtract( hs.handvel[h], hs.headvel, rel );
+			VectorSubtract( hs.head, pos[h], in );
+			VectorNormalize( in );
+
+			if( DotProduct( rel, in ) > 45.0f || ( f[h][2] - hs.prevfwd[h][2] ) / dt > 3.5f )
+			{
+				hs.pull[h] = hs.aim[h];
+				hs.aim[h] = 0;
+				hs.pull_end[h] = gp_host->realtime + 0.55;
+				hs.pull_next[h] = 0.0;
 				HS_Haptic( h, 2000.0f );
 			}
+		}
+
+		VectorCopy( f[h], hs.prevfwd[h] );
+
+		if( !hs.pull[h] )
+			continue;
+
+		if( hs.hand[h][0] || gp_host->realtime > hs.pull_end[h] + 0.8
+			|| !HS_Floor( cv_pickups->string, hs.pull[h], pos[h], f[h], at, name ))
+		{
+			hs.pull[h] = 0;
+			continue;
+		}
+
+		VectorSubtract( at, pos[h], rel );
+
+		// caught with the grip held
+		if( grip && VectorLength( rel ) < 28.0f )
+		{
+			HS_Take( h, hs.pull[h], name );
+			HS_Haptic( h, 2000.0f );
+			hs.pull[h] = 0;
+		}
+		else if( gp_host->realtime < hs.pull_end[h] && gp_host->realtime >= hs.pull_next[h] )
+		{
+			// aimed again at where the hand is now
+			hs.pull_next[h] = gp_host->realtime + 0.08;
+			gEngfuncs.Cbuf_AddText( HS_Fmt( "vr_hand_pull %d %.1f %.1f %.1f %.2f\n", hs.pull[h], pos[h][0], pos[h][1], pos[h][2],
+				(float)( hs.pull_end[h] - gp_host->realtime )));
 		}
 	}
 
@@ -577,7 +774,7 @@ void VR_HolsterTick( void )
 
 	// grips at a holster or holding something are ours; with nothing in the right hand nothing shoots
 	for( int h = 0; h < 2; h++ )
-		if( hs.hand[h][0] || hover[h] >= 0 )
+		if( hs.hand[h][0] || hover[h] >= 0 || hs.aim[h] || hs.pull[h] || hs.taking[h].name[0] )
 			mask |= 1 << ( h ? HSB_RGRIP : HSB_LGRIP );
 
 	// reaching for the weapon your left hand holds must not also use a door
@@ -696,6 +893,60 @@ qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, ch
 	return true;
 }
 
+qboolean VR_HolsterDebug( void )
+{
+	return hs.active && vr_hs_show.value != 0.0f;
+}
+
+// vr_hs_show: each holster as a ball of the size a hand has to be in, with 1, 2 or 3 strokes above it
+void VR_HolsterDrawDebug( void )
+{
+	if( !VR_HolsterDebug( ))
+		return;
+
+	pglLineWidth( 2.0f );
+
+	for( int i = 0; i < HS_SLOTS; i++ )
+	{
+		vec3_t c, ang;
+		float r = vr_hs_radius.value;
+
+		HS_SlotPose( i + 1, c, ang );
+
+		if( HS_Full( i ))
+			pglColor3f( 0.2f, 1.0f, 0.3f );
+		else pglColor3f( 1.0f, 0.6f, 0.1f );
+
+		for( int axis = 0; axis < 3; axis++ )
+		{
+			pglBegin( GL_LINE_LOOP );
+
+			for( int k = 0; k < 24; k++ )
+			{
+				float a = k * ( M_PI_F * 2.0f / 24.0f );
+				vec3_t p;
+
+				VectorCopy( c, p );
+				p[axis] += cos( a ) * r;
+				p[( axis + 1 ) % 3] += sin( a ) * r;
+				pglVertex3f( p[0], p[1], p[2] );
+			}
+
+			pglEnd();
+		}
+
+		pglBegin( GL_LINES );
+
+		for( int k = 0; k <= i; k++ )
+		{
+			pglVertex3f( c[0], c[1] + k * 1.5f, c[2] + r + 1.0f );
+			pglVertex3f( c[0], c[1] + k * 1.5f, c[2] + r + 4.0f );
+		}
+
+		pglEnd();
+	}
+}
+
 /*
 vr_hs_learn <1|2|3>: hold the RIGHT controller where the holster should be, pointing the way its weapon should point, and run this. The
 holster is put there (relative to your body) and keeps the angle. Put it on a key of the keyboard: bind F6 "vr_hs_learn 2"
@@ -744,6 +995,8 @@ void VR_HolsterInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_radius );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_follow );
+	gEngfuncs.Cvar_RegisterVariable( &vr_hs_show );
+	gEngfuncs.Cvar_RegisterVariable( &vr_hs_pull );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_item1 );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_item2 );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_item3 );

@@ -68,6 +68,8 @@ qboolean VR_GetPassSize( int *width, int *height );
 qboolean VR_BeginEventPose( void );
 qboolean VR_GripDebug( void );
 void VR_DrawGripSphere( void );
+qboolean VR_HolsterDebug( void );
+void VR_HolsterDrawDebug( void );
 qboolean VR_ClimbHide( void );
 void VR_MuzzleOffset( vec3_t att, const vec3_t f, const vec3_t l, const vec3_t u );
 int VR_GetPvsOrigins( vec3_t out[3] );
