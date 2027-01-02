@@ -1400,9 +1400,6 @@ void VR_SetKickPass( qboolean on )
 
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
 {
-	if( VR_HolsterHidesWeapon( ))
-		return false;
-
 	float xy, pitch, yaw, roll;
 	float gx, gy, gz, rp, ry, rr;
 	vec3_t bf, bl, bu;
@@ -2598,6 +2595,39 @@ qboolean VR_RightEmptyBegin( vec3_t origin, vec3_t angles, vec3_t axes[3] )
 	vr_right_saved = vr.hand[0];
 	vr.hand[0] = *h;
 	VectorNegate( h->left, vr.hand[0].left );
+	return true;
+}
+
+// the left fist's hold worked out from the right controller and reflected in that hand's own middle plane: a right fist
+qboolean VR_RightFistBegin( vec3_t origin, vec3_t angles, vec3_t axes[3], float *scale )
+{
+	const vr_hand_t h = vr_real_right, left = vr.hand[0];
+	vec3_t d;
+	qboolean ok;
+
+	if( !vr.in_eye_pass || !h.valid )
+		return false;
+
+	vr.hand[0] = h;
+	ok = VR_GetLeftFistPose( origin, axes[0], axes[1], axes[2], scale );
+	vr.hand[0] = left;
+
+	if( !ok )
+		return false;
+
+	VectorSubtract( origin, h.pos, d );
+	VectorMA( origin, -2.0f * DotProduct( d, h.left ), h.left, origin );
+
+	for( int i = 0; i < 3; i++ )
+		VectorMA( axes[i], -2.0f * DotProduct( axes[i], h.left ), h.left, axes[i] );
+
+	VectorSet( angles, RAD2DEG( atan2( -axes[0][2], sqrt( axes[0][0] * axes[0][0] + axes[0][1] * axes[0][1] ))),
+		RAD2DEG( atan2( axes[0][1], axes[0][0] )), RAD2DEG( atan2( axes[1][2], axes[2][2] )));
+
+	// for the arm's cut, as with the open hand
+	vr_right_saved = left;
+	vr.hand[0] = h;
+	VectorNegate( h.left, vr.hand[0].left );
 	return true;
 }
 

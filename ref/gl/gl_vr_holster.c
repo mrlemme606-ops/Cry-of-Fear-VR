@@ -48,6 +48,12 @@ static CVAR_DEFINE_AUTO( vr_pouch_yaw, "0", FCVAR_ARCHIVE, "pouch model: turned 
 static CVAR_DEFINE_AUTO( vr_pouch_roll, "0", FCVAR_ARCHIVE, "pouch model: leaning sideways (degrees)" );
 static CVAR_DEFINE_AUTO( vr_pouch_scale, "1", FCVAR_ARCHIVE, "pouch model: size" );
 static CVAR_DEFINE_AUTO( vr_pouch_spacing, "5", FCVAR_ARCHIVE, "how far apart the three places in the pouch are (units)" );
+static CVAR_DEFINE_AUTO( vr_pouch_gap_x, "0", FCVAR_ARCHIVE, "pouch opening: moved away from the body" );
+static CVAR_DEFINE_AUTO( vr_pouch_gap_y, "0", FCVAR_ARCHIVE, "pouch opening: moved sideways" );
+static CVAR_DEFINE_AUTO( vr_pouch_gap_w, "4", FCVAR_ARCHIVE, "pouch opening: front to back" );
+static CVAR_DEFINE_AUTO( vr_pouch_gap_l, "10", FCVAR_ARCHIVE, "pouch opening: side to side" );
+static CVAR_DEFINE_AUTO( vr_pouch_gap_floor, "0", FCVAR_ARCHIVE, "pouch opening: height of its floor from the bag's middle (lower = deeper)" );
+static CVAR_DEFINE_AUTO( vr_pouch_item_scale, "0.4", FCVAR_ARCHIVE, "size of the things seen in the pouch" );
 static CVAR_DEFINE_AUTO( vr_hs_noweapon, "0", 0, "(internal) the right hand holds no weapon" );
 static CVAR_DEFINE_AUTO( vr_hs_show, "0", 0, "1 = show the holsters on your body: green = holds a weapon, orange = empty, with their numbers of lines 1 to 3" );
 static CVAR_DEFINE_AUTO( vr_hs_pull, "1", FCVAR_ARCHIVE, "1 = aim at a weapon on the floor, hold grip and flick your wrist toward you: it flies to the hand" );
@@ -93,7 +99,10 @@ static struct
 	int		aim[2];			// weapon on the floor this hand is pointing at with grip held
 	int		pull[2];		// ... and the one flying to it
 	double		pull_end[2], pull_next[2];
-	vec3_t		prevfwd[2], prevhead, headvel;
+	vec3_t		prevhead, headvel;
+	vec3_t		flick_from[2];		// where the hand was (seen from the head), and how it pointed, a moment ago
+	float		flick_pitch[2];
+	double		flick_time[2];
 	char		wname[HS_NAME];		// what the game holds
 	qboolean	started, split;		// split: the game's dual wield is still on but we only hold one of it
 	qboolean	support;		// a two handed weapon held by the left hand alone
@@ -191,11 +200,13 @@ static void HS_SlotPose( int slot, vec3_t pos, vec3_t ang )
 
 		if( hs.pouch_hand >= 0 )
 		{
-			float a = DEG2RAD( ang[YAW] ), off = ( slot - HS_HOLSTERS - 2 ) * vr_pouch_spacing.value;
+			// in the opening, side by side
+			float a = DEG2RAD( ang[YAW] ), size = vr_pouch_scale.value;
+			float out = vr_pouch_gap_x.value * size, side = ( vr_pouch_gap_y.value + ( slot - HS_HOLSTERS - 2 ) * vr_pouch_gap_l.value / 3.0f ) * size;
 
-			pos[0] -= sin( a ) * off;
-			pos[1] += cos( a ) * off;
-			pos[2] += 2.0f;
+			pos[0] += cos( a ) * out - sin( a ) * side;
+			pos[1] += sin( a ) * out + cos( a ) * side;
+			pos[2] += ( vr_pouch_gap_floor.value + 1.5f ) * size;
 		}
 
 		ang[PITCH] = ang[ROLL] = 0.0f;
@@ -781,14 +792,14 @@ void VR_HolsterTick( void )
 				HS_Haptic( h, 2000.0f );
 				HS_Sound( false );
 			}
-			else if(( ent = HS_Pickup( cv_pickups->string, pos[h], found )) != 0 )
+			else if( !( h == 0 && VR_LeftGripping( )) && ( ent = HS_Pickup( cv_pickups->string, pos[h], found )) != 0 )
 			{
 				// off the floor, by the game's own pickup
 				HS_Take( h, ent, found );
 				HS_Haptic( h, 2000.0f );
 				hs.pull[h] = 0;
 			}
-			else if( vr_hs_pull.value )
+			else if( vr_hs_pull.value && !( h == 0 && VR_LeftGripping( )))
 			{
 				vec3_t at;
 
@@ -813,17 +824,23 @@ void VR_HolsterTick( void )
 		if( !have[h] )
 			continue;
 
-		if( !grip || hs.hand[h][0] )
+		if( !grip || hs.hand[h][0] || ( h == 0 && VR_LeftGripping( )))
 			hs.aim[h] = 0;
 
-		// the flick: the hand jerks toward you, or the wrist snaps up
-		if( hs.aim[h] && dt > 0.0f )
+		if( h == 0 && VR_LeftGripping( ))
+			hs.pull[h] = 0;
+
+		// the flick: within a fifth of a second the hand came 6 units toward you, or the wrist snapped up by 28 degrees
+		if( hs.aim[h] )
 		{
-			VectorSubtract( hs.handvel[h], hs.headvel, rel );
+			float pitch = RAD2DEG( asin( bound( -1.0f, f[h][2], 1.0f )));
+
+			VectorSubtract( pos[h], hs.head, rel );
 			VectorSubtract( hs.head, pos[h], in );
 			VectorNormalize( in );
+			VectorSubtract( rel, hs.flick_from[h], at );
 
-			if( DotProduct( rel, in ) > 45.0f || ( f[h][2] - hs.prevfwd[h][2] ) / dt > 3.5f )
+			if( hs.flick_time[h] != 0.0 && ( DotProduct( at, in ) > 6.0f || pitch - hs.flick_pitch[h] > 28.0f ))
 			{
 				hs.pull[h] = hs.aim[h];
 				hs.aim[h] = 0;
@@ -831,9 +848,14 @@ void VR_HolsterTick( void )
 				hs.pull_next[h] = 0.0;
 				HS_Haptic( h, 2000.0f );
 			}
+			else if( hs.flick_time[h] == 0.0 || gp_host->realtime - hs.flick_time[h] > 0.2 )
+			{
+				VectorCopy( rel, hs.flick_from[h] );
+				hs.flick_pitch[h] = pitch;
+				hs.flick_time[h] = gp_host->realtime;
+			}
 		}
-
-		VectorCopy( f[h], hs.prevfwd[h] );
+		else hs.flick_time[h] = 0.0;
 
 		if( !hs.pull[h] )
 			continue;
@@ -942,6 +964,11 @@ qboolean VR_HolsterRightEmpty( void )
 	return hs.active && !hs.hand[1][0] && ( hs.support || VR_HolsterHidesWeapon() || !hs.wname[0] );
 }
 
+int VR_HolsterPouchHand( void )
+{
+	return hs.active ? hs.pouch_hand : -1;
+}
+
 qboolean VR_HolsterSupport( void )
 {
 	return hs.active && hs.support;
@@ -966,7 +993,7 @@ qboolean VR_GetWeaponHand( vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up )
 		return false;
 
 	// from where the weapon was when the right hand let go, to how the left hand first took hold of it
-	k = bound( 0.0f, (float)( gp_host->realtime - hs.blend_start ) / 0.25f, 1.0f );
+	k = bound( 0.0f, (float)( gp_host->realtime - hs.blend_start ) / 0.05f, 1.0f );
 	k = k * k * ( 3.0f - 2.0f * k );
 
 	for( int i = 0; i < 4; i++ )
@@ -1004,8 +1031,8 @@ qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, ch
 
 	if( idx == HS_SLOTS + 1 )
 	{
-		if( !vr_pouch.value )
-			return false;
+		if( !vr_pouch.value || hs.pouch_hand < 0 )
+			return false;	// it is only there when you hold it
 
 		HS_PouchPose( origin, ang );
 		VectorSet( angles, -ang[PITCH], ang[YAW], ang[ROLL] );
@@ -1025,6 +1052,14 @@ qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, ch
 			return false;
 
 		HS_SlotPose( idx + 1, origin, ang );
+
+		if( idx >= HS_HOLSTERS )
+		{
+			VectorSet( angles, 0.0f, ang[YAW] + 90.0f, 90.0f );
+			*scale = vr_pouch_item_scale.value > 0.0f ? vr_pouch_item_scale.value : 0.4f;
+			Q_snprintf( model, modelsize, "models/weapons/%s/w_%s.mdl", name, name );
+			return true;
+		}
 	}
 	else
 	{
@@ -1124,7 +1159,8 @@ static void HS_PouchLearn_f( void )
 static void HS_PouchPrint_f( void )
 {
 	const convar_t *all[] = { &vr_pouch_rest_x, &vr_pouch_rest_y, &vr_pouch_rest_z, &vr_pouch_x, &vr_pouch_y, &vr_pouch_z,
-		&vr_pouch_pitch, &vr_pouch_yaw, &vr_pouch_roll, &vr_pouch_scale, &vr_pouch_spacing };
+		&vr_pouch_pitch, &vr_pouch_yaw, &vr_pouch_roll, &vr_pouch_scale, &vr_pouch_gap_x, &vr_pouch_gap_y, &vr_pouch_gap_w, &vr_pouch_gap_l,
+		&vr_pouch_gap_floor, &vr_pouch_item_scale };
 
 	for( int i = 0; i < (int)( sizeof( all ) / sizeof( all[0] )); i++ )
 		gEngfuncs.Con_Printf( "%s %g\n", all[i]->name, all[i]->value );
@@ -1194,6 +1230,12 @@ void VR_HolsterInitCvars( void )
 	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_roll );
 	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_spacing );
+	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_gap_x );
+	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_gap_y );
+	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_gap_w );
+	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_gap_l );
+	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_gap_floor );
+	gEngfuncs.Cvar_RegisterVariable( &vr_pouch_item_scale );
 	gEngfuncs.Cvar_RegisterVariable( &vr_hs_noweapon );
 	gEngfuncs.Cmd_AddCommand( "vr_pouch_learn", HS_PouchLearn_f, "the pouch hangs where the right controller is now" );
 	gEngfuncs.Cmd_AddCommand( "vr_pouch_print", HS_PouchPrint_f, "print the pouch settings" );

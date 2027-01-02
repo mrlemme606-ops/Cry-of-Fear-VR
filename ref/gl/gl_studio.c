@@ -3720,7 +3720,8 @@ static void R_VRWeaponCuts( vr_armcut_t cut[2], const byte *bonehide, int nb )
 	// the next, however close the other hand comes
 	hold = VR_ViewModelMirror() ? 1 : 0;
 
-	if( wrist[hold] < 0 )
+	// (not when the left hand alone has it: the right arm is hidden then, and the left keeps its own cut on its own wrist)
+	if( wrist[hold] < 0 && !VR_HolsterSupport( ))
 		hold = !hold;
 
 	off = !hold;
@@ -4069,8 +4070,6 @@ static qboolean R_VREndPlane( int side, float end, vec3_t c, vec3_t n )
 	return true;
 }
 
-static const char *r_vr_only_tex;	// draw only the meshes with this texture, centred on the entity
-
 static void R_StudioDrawPoints( void )
 {
 	float		shellscale = 0.0f;
@@ -4096,48 +4095,6 @@ static void R_StudioDrawPoints( void )
 
 	const int numverts = m_pSubModel->numverts;
 	const int numnorms = m_pSubModel->numnorms;
-
-	// a part of a model shown on its own (the pouch out of Simon's clothes) lies wherever it was in the whole: bring its middle
-	// to where the model was asked to be
-	if( r_vr_only_tex )
-	{
-		const mstudiomesh_t *m = pmesh;
-		vec3_t lo = { 1e9f, 1e9f, 1e9f }, hi = { -1e9f, -1e9f, -1e9f };
-		qboolean any = false;
-
-		for( int j = 0; j < m_pSubModel->nummesh; j++, m++ )
-		{
-			const short *cmd = (const short *)((byte *)m_pStudioHeader + m->triindex);
-			int n;
-
-			if( !Q_stristr( ptexture[pskinref[m->skinref]].name, r_vr_only_tex ))
-				continue;
-
-			while(( n = *( cmd++ )))
-			{
-				for( n = abs( n ); n > 0; n--, cmd += 4 )
-				{
-					vec3_t p;
-
-					Matrix3x4_VectorTransform( g_studio.bonestransform[pvertbone[cmd[0]]], pstudioverts[cmd[0]], p );
-
-					for( int k = 0; k < 3; k++ )
-					{
-						lo[k] = Q_min( lo[k], p[k] );
-						hi[k] = Q_max( hi[k], p[k] );
-					}
-
-					any = true;
-				}
-			}
-		}
-
-		for( int b = 0; any && b < m_pStudioHeader->numbones; b++ )
-		{
-			for( int k = 0; k < 3; k++ )
-				g_studio.bonestransform[b][k][3] += RI.currententity->origin[k] - 0.5f * ( lo[k] + hi[k] );
-		}
-	}
 
 	if( FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ) && m_pSubModel->blendvertinfoindex != 0 && m_pSubModel->blendnorminfoindex != 0 )
 	{
@@ -4633,9 +4590,6 @@ static void R_StudioDrawPoints( void )
 		short *ptricmds = (short *)((byte *)m_pStudioHeader + pmesh->triindex);
 
 		g_nFaceFlags = ptexture[pskinref[pmesh->skinref]].flags | g_nForceFaceFlags;
-
-		if( r_vr_only_tex && !Q_stristr( ptexture[pskinref[pmesh->skinref]].name, r_vr_only_tex ))
-			continue;
 
 		if( Q_stristr( ptexture[pskinref[pmesh->skinref]].name, "fullbright" ))
 			SetBits( g_nFaceFlags, STUDIO_NF_FULLBRIGHT );
@@ -6601,9 +6555,9 @@ static void R_VRDrawHolsters( void )
 	{
 		if( VR_HolsterDraw( i, origin, angles, &scale, name, sizeof( name )))
 		{
-			r_vr_only_tex = i == 7 ? "bag.bmp" : NULL;	// the pouch: Simon's clothes without everything else
-			R_VRDrawModelAt( name, origin, angles, scale );
-			r_vr_only_tex = NULL;
+			if( i == 7 )
+				VR_PouchDraw( origin, angles, scale );
+			else R_VRDrawModelAt( name, origin, angles, scale );
 		}
 	}
 }
@@ -6651,8 +6605,20 @@ static void R_VRDrawLeftHand( void )
 		lh_axes_on = true;
 	}
 
+	// the right hand on the pouch: the fist (the left fist's hold, mirrored over to the right hand)
+	if( r_vr_right_empty && VR_HolsterPouchHand() == 1 )
+	{
+		model_t *fm = gEngfuncs.Mod_ForName( VR_EmptyHandName(), false, true );
+
+		if( fm && fm->type == mod_studio && VR_RightFistBegin( origin, angles, r_vr_lfist_axes, &fist_scale ))
+		{
+			mod = fm;
+			lfist = true;
+		}
+	}
+
 	// a free left hand that can punch is the right fist model, mirrored
-	if( !r_vr_right_empty && !from_weapon && VR_LeftFistWanted( ))
+	if( !r_vr_right_empty && !from_weapon && ( VR_LeftFistWanted() || VR_HolsterPouchHand() == 0 ))
 	{
 		model_t *fm = gEngfuncs.Mod_ForName( VR_EmptyHandName(), false, true );
 		vec3_t fa[3];
@@ -6674,7 +6640,7 @@ static void R_VRDrawLeftHand( void )
 
 	if( r_vr_right_empty )
 	{
-		if( !VR_RightEmptyBegin( origin, angles, r_vr_lfist_axes ))
+		if( !lfist && !VR_RightEmptyBegin( origin, angles, r_vr_lfist_axes ))
 			return;
 	}
 	else if( lfist )

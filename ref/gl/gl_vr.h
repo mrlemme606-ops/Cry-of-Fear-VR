@@ -287,6 +287,9 @@ qboolean VR_HolsterHidesDual( void );
 qboolean VR_GetWeaponHand( vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up );
 qboolean VR_RightEmptyBegin( vec3_t origin, vec3_t angles, vec3_t axes[3] );	// an empty right hand: the left hand model, mirrored
 void VR_RightEmptyEnd( void );
+qboolean VR_RightFistBegin( vec3_t origin, vec3_t angles, vec3_t axes[3], float *scale );	// (ended by VR_RightEmptyEnd)
+int VR_HolsterPouchHand( void );
+void VR_PouchDraw( const vec3_t origin, const vec3_t angles, float scale );
 qboolean VR_HolsterDraw( int idx, vec3_t origin, vec3_t angles, float *scale, char *model, size_t modelsize );	// the weapon in holster idx, if one is to be drawn
 qboolean VR_HolsterHidesWeapon( void );	// the weapon in the hand is put away (the game would not do it): not drawn
 qboolean VR_ReloadCasingDraw( int idx, vec3_t origin, vec3_t angles, float *scale, float *length, char *model, size_t modelsize );	// a round thrown out of the gun
