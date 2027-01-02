@@ -1400,6 +1400,9 @@ void VR_SetKickPass( qboolean on )
 
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
 {
+	if( VR_HolsterHidesWeapon( ))
+		return false;
+
 	float xy, pitch, yaw, roll;
 	float gx, gy, gz, rp, ry, rr;
 	vec3_t bf, bl, bu;
@@ -2635,20 +2638,25 @@ qboolean VR_GetRealHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec
 	return true;
 }
 
-// where the fore end of the weapon is, seen from the hand that holds it (the directions that turn the weapon)
-qboolean VR_SupportCapture( vec3_t offset )
+// how the weapon sits in relation to the left hand, seen from that hand: [0] where the right hand is, [1..3] the
+// directions that turn the weapon
+qboolean VR_SupportCapture( vec3_t rel[4] )
 {
-	vec3_t at, f, l, u, d;
+	vec3_t axis[3], d;
 
-	if( !vr.hand[1].valid || !VR_ReloadForeEnd( at ))
+	if( !vr.hand[0].valid || !vr.hand[1].valid )
 		return false;
 
-	VectorCopy( vr.hand[1].fwd, f );
-	VectorCopy( vr.hand[1].left, l );
-	VectorCopy( vr.hand[1].up, u );
-	VR_TwoHandBasis( f, l, u );
-	VectorSubtract( at, vr.hand[1].pos, d );
-	VectorSet( offset, DotProduct( d, f ), DotProduct( d, l ), DotProduct( d, u ));
+	VectorCopy( vr.hand[1].fwd, axis[0] );
+	VectorCopy( vr.hand[1].left, axis[1] );
+	VectorCopy( vr.hand[1].up, axis[2] );
+	VR_TwoHandBasis( axis[0], axis[1], axis[2] );
+	VectorSubtract( vr.hand[1].pos, vr.hand[0].pos, d );
+	VectorSet( rel[0], DotProduct( d, vr.hand[0].fwd ), DotProduct( d, vr.hand[0].left ), DotProduct( d, vr.hand[0].up ));
+
+	for( int k = 0; k < 3; k++ )
+		VectorSet( rel[k + 1], DotProduct( axis[k], vr.hand[0].fwd ), DotProduct( axis[k], vr.hand[0].left ), DotProduct( axis[k], vr.hand[0].up ));
+
 	return true;
 }
 
@@ -5159,7 +5167,7 @@ static qboolean VR_ScopeCompute( void )
 	vec3_t org, ang, d;
 	qboolean ok, old = vr.in_eye_pass;
 
-	if( !vr_scope.value || !vr_vm_scope || vr.use_fbo || !vr.hand[1].valid )
+	if( VR_HolsterHidesWeapon() || !vr_scope.value || !vr_vm_scope || vr.use_fbo || !vr.hand[1].valid )
 		return false;
 
 	vr.in_eye_pass = true;

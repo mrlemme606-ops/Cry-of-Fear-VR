@@ -922,6 +922,10 @@ static void Cmd_ExecuteStringWithPrivilegeCheck( const char *text, qboolean isPr
 		&& Cvar_VariableValue( "vr_in_active" ) > 0.0f )
 		return;
 
+	// nor does the weapon you are not holding change its fire mode
+	if( !Q_stricmp( Cmd_Argv( 0 ), "weapontoggle" ) && Cvar_VariableValue( "vr_hs_noweapon" ) > 0.0f )
+		return;
+
 	if( !Cmd_Argc( )) return; // no tokens
 
 	BaseCmd_FindAll( cmd_argv[0], &cmd, &a, &cvar );

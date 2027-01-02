@@ -2039,6 +2039,11 @@ SV_StartSound
 */
 void GAME_EXPORT SV_StartSound( edict_t *ent, int chan, const char *sample, float vol, float attn, int flags, int pitch )
 {
+	// VR holsters have their own sounds: not the inventory's click on top when a weapon changes hands
+	if( sample && !Q_stricmp( sample, "inventory/inventory_click.wav" ) && Cvar_VariableValue( "vr_holster" ) >= 0.5f
+		&& Cvar_VariableValue( "vr_in_active" ) > 0.0f )
+		return;
+
 	qboolean	filter = false;
 	int	msg_dest;
 	vec3_t	origin;

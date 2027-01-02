@@ -177,8 +177,10 @@ static void SV_VRHandDrop_f( void )
 void SV_VRHandsFrame( void )
 {
 	static qboolean registered;
-	static char last[768];
-	char list[768] = "";
+	static char last[2048];
+	char list[2048] = "";
+	float near_dist[32];
+	int near_ent[32];
 	edict_t *player;
 	int n = 0;
 
@@ -199,7 +201,6 @@ void SV_VRHandsFrame( void )
 	for( int i = svs.maxclients + 1; i < svgame.numEntities; i++ )
 	{
 		edict_t *e = SV_EdictNum( i );
-		char one[64];
 
 		if( !VRH_IsWorldWeapon( e ))
 			continue;
@@ -218,13 +219,40 @@ void SV_VRHandsFrame( void )
 			vrh_drop.until = 0.0;
 		}
 
-		if( n < 12 && VectorDistance( e->v.origin, player->v.origin ) < 450.0f )
+		// the nearest 32, closest first (the shooting range has far more: the first found were all that got listed)
 		{
-			Q_snprintf( one, sizeof( one ), "%d %s %.1f %.1f %.1f;", i, SV_GetString( e->v.classname ) + 7,
-				e->v.origin[0], e->v.origin[1], e->v.origin[2] );
-			Q_strncat( list, one, sizeof( list ));
-			n++;
+			float dist = VectorDistance( e->v.origin, player->v.origin );
+			int at;
+
+			if( dist >= 450.0f )
+				continue;
+
+			for( at = n; at > 0 && near_dist[at - 1] > dist; at-- )
+			{
+				if( at < 32 )
+				{
+					near_dist[at] = near_dist[at - 1];
+					near_ent[at] = near_ent[at - 1];
+				}
+			}
+
+			if( at < 32 )
+			{
+				near_dist[at] = dist;
+				near_ent[at] = i;
+				n = Q_min( n + 1, 32 );
+			}
 		}
+	}
+
+	for( int k = 0; k < n; k++ )
+	{
+		edict_t *e = SV_EdictNum( near_ent[k] );
+		char one[64];
+
+		Q_snprintf( one, sizeof( one ), "%d %s %.1f %.1f %.1f;", near_ent[k], SV_GetString( e->v.classname ) + 7,
+			e->v.origin[0], e->v.origin[1], e->v.origin[2] );
+		Q_strncat( list, one, sizeof( list ));
 	}
 
 	if( Q_strcmp( list, last ))
