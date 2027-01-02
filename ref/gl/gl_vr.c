@@ -877,6 +877,8 @@ static void VR_CeilingPush( const ref_viewpass_t *game )
 Controllers: where they are in the game world (same mapping as the eyes), and where they point.
 =================
 */
+static vr_hand_t vr_real_right;	// the right controller itself (vr.hand[1] is where the weapon's hand is)
+
 static void VR_UpdateHands( const ref_viewpass_t *game )
 {
 	float d = game->viewangles[YAW] - vr.ref_yaw;
@@ -1396,33 +1398,7 @@ void VR_SetKickPass( qboolean on )
 	vr_kick_pass = on;
 }
 
-static qboolean VR_ViewModelPoseFromHand( vec3_t origin, vec3_t angles );
-
 qboolean VR_GetViewModelPose( vec3_t origin, vec3_t angles )
-{
-	vec3_t p, f, l, u;
-	qboolean ok;
-
-	if( !VR_HolsterSupport() || !VR_GetWeaponHand( p, f, l, u ))
-		return VR_ViewModelPoseFromHand( origin, angles );
-
-	// held by the left hand alone: the weapon goes where the right hand would be if it had moved with it
-	{
-		vr_hand_t real = vr.hand[1];
-
-		VectorCopy( p, vr.hand[1].pos );
-		VectorCopy( f, vr.hand[1].fwd );
-		VectorCopy( l, vr.hand[1].left );
-		VectorCopy( u, vr.hand[1].up );
-		vr.hand[1].valid = true;
-		ok = VR_ViewModelPoseFromHand( origin, angles );
-		vr.hand[1] = real;
-	}
-
-	return ok;
-}
-
-static qboolean VR_ViewModelPoseFromHand( vec3_t origin, vec3_t angles )
 {
 	float xy, pitch, yaw, roll;
 	float gx, gy, gz, rp, ry, rr;
@@ -2596,7 +2572,7 @@ static vr_hand_t vr_right_saved;
 
 qboolean VR_RightEmptyBegin( vec3_t origin, vec3_t angles, vec3_t axes[3] )
 {
-	const vr_hand_t *h = &vr.hand[1];
+	const vr_hand_t *h = &vr_real_right;
 	vec3_t q, right;
 	float pitch, yaw, roll;
 
@@ -2642,6 +2618,37 @@ qboolean VR_GetHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec3_t 
 	VectorCopy( vr.hand[hand].fwd, fwd );
 	VectorCopy( vr.hand[hand].left, left );
 	VectorCopy( vr.hand[hand].up, up );
+	return true;
+}
+
+qboolean VR_GetRealHandBasis( int hand, vec3_t pos, vec3_t fwd, vec3_t left, vec3_t up )
+{
+	const vr_hand_t *h = hand == 1 ? &vr_real_right : &vr.hand[0];
+
+	if( hand < 0 || hand > 1 || !h->valid )
+		return false;
+
+	VectorCopy( h->pos, pos );
+	VectorCopy( h->fwd, fwd );
+	VectorCopy( h->left, left );
+	VectorCopy( h->up, up );
+	return true;
+}
+
+// where the fore end of the weapon is, seen from the hand that holds it (the directions that turn the weapon)
+qboolean VR_SupportCapture( vec3_t offset )
+{
+	vec3_t at, f, l, u, d;
+
+	if( !vr.hand[1].valid || !VR_ReloadForeEnd( at ))
+		return false;
+
+	VectorCopy( vr.hand[1].fwd, f );
+	VectorCopy( vr.hand[1].left, l );
+	VectorCopy( vr.hand[1].up, u );
+	VR_TwoHandBasis( f, l, u );
+	VectorSubtract( at, vr.hand[1].pos, d );
+	VectorSet( offset, DotProduct( d, f ), DotProduct( d, l ), DotProduct( d, u ));
 	return true;
 }
 
@@ -4657,6 +4664,23 @@ crouch_done:
 
 	VR_UpdateHands( game );
 	VR_PublishAim( game );
+	vr_real_right = vr.hand[1];
+
+	// the left hand alone holds the weapon: everything that goes with the right hand (the weapon, its scope, light and grab
+	// places) goes where that hand has to be for the fore end to sit in the left one
+	if( VR_HolsterSupport( ))
+	{
+		vec3_t p, f, l, u;
+
+		if( VR_GetWeaponHand( p, f, l, u ))
+		{
+			VectorCopy( p, vr.hand[1].pos );
+			VectorCopy( f, vr.hand[1].fwd );
+			VectorCopy( l, vr.hand[1].left );
+			VectorCopy( u, vr.hand[1].up );
+			vr.hand[1].valid = true;
+		}
+	}
 	VR_ReloadTick();
 	VR_HolsterTick();
 	VR_HideCrosshair();

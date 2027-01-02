@@ -3702,6 +3702,17 @@ static void RL_MagTick( int buttons, int pressed, const vec3_t lpos, const vec3_
 	}
 }
 
+static void RL_GripPoint( vec3_t out );
+
+qboolean VR_ReloadForeEnd( vec3_t at )
+{
+	if( !rl.def )
+		return false;
+
+	RL_GripPoint( at );
+	return true;
+}
+
 static void RL_GripPoint( vec3_t out )
 {
 	vec3_t org, ang, a, fwd, right, up;

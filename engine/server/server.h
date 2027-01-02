@@ -713,6 +713,11 @@ const char *SV_TraceTexture( edict_t *ent, const vec3_t start, const vec3_t end 
 msurface_t *SV_TraceSurface( edict_t *ent, const vec3_t start, const vec3_t end );
 trace_t SV_MoveToss( edict_t *tossent, edict_t *ignore );
 void SV_LinkEdict( edict_t *ent, qboolean touch_triggers );
+
+// sv_vrhands.c
+void SV_VRHandsBlock( void );
+void SV_VRHandsRestore( void );
+void SV_VRHandsFrame( void );
 int SV_TruePointContents( const vec3_t p );
 int SV_PointContents( const vec3_t p );
 void SV_SetLightStyle( int style, const char* s, float f );

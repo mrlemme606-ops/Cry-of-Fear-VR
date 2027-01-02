@@ -917,6 +917,11 @@ static void Cmd_ExecuteStringWithPrivilegeCheck( const char *text, qboolean isPr
 	// execute the command line
 	Cmd_TokenizeString( text );
 
+	// with VR holsters what you carry is on your body and in your hands: the game's inventory screen stays shut
+	if( !Q_stricmp( Cmd_Argv( 0 ), "+inventory" ) && Cvar_VariableValue( "vr_holster" ) >= 0.5f
+		&& Cvar_VariableValue( "vr_in_active" ) > 0.0f )
+		return;
+
 	if( !Cmd_Argc( )) return; // no tokens
 
 	BaseCmd_FindAll( cmd_argv[0], &cmd, &a, &cvar );

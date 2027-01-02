@@ -931,6 +931,9 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
 	if( !FBitSet( cl->flags, FCL_FAKECLIENT ))
 		SV_SetupMoveInterpolant( cl );
 
+	if( cl == svs.clients )
+		SV_VRHandsBlock();	// weapons are not picked up by pointing at them
+
 	svgame.dllFuncs.pfnCmdStart( cl->edict, ucmd, random_seed );
 
 	frametime = ((double)ucmd->msec / 1000.0 );
@@ -1016,6 +1019,12 @@ void SV_RunCmd( sv_client_t *cl, usercmd_t *ucmd, int random_seed )
 	// run post-think
 	svgame.dllFuncs.pfnPlayerPostThink( clent );
 	svgame.dllFuncs.pfnCmdEnd( clent );
+
+	if( cl == svs.clients )
+	{
+		SV_VRHandsRestore();
+		SV_VRHandsFrame();
+	}
 
 	if( !FBitSet( cl->flags, FCL_FAKECLIENT ))
 	{

@@ -6550,7 +6550,7 @@ static void R_VRDrawHolsters( void )
 	float scale = 1.0f;
 	int i;
 
-	for( i = 0; i < 10; i++ )
+	for( i = 0; i < 4; i++ )
 	{
 		if( VR_HolsterDraw( i, origin, angles, &scale, name, sizeof( name )))
 			R_VRDrawModelAt( name, origin, angles, scale );
@@ -7091,7 +7091,8 @@ void R_DrawViewModel( void )
 		VR_DrawScopeLens();
 		R_VRDrawLeftHand();
 
-		if( VR_HolsterRightEmpty( ))
+		// (not where the game shows hands of its own there, such as the fists)
+		if( VR_HolsterRightEmpty() && ( VR_HolsterHidesWeapon() || VR_HolsterSupport() || !tr.viewent->model ))
 		{
 			r_vr_right_empty = true;
 			R_VRDrawLeftHand();
